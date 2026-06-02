@@ -13,6 +13,33 @@ void SubobjectTree::populate(const w3d::W3dModel* model) {
     clear();
     if (!model)
         return;
+
+    // Skeleton / hierarchy summary. For a skin (SKN) model the skeleton lives
+    // in a separate file, referenced by name; for a skeleton (SKL) file the
+    // pivots are present here with no meshes.
+    const auto& hier = model->hierarchy();
+    if (model->hasHLod() || hier.present) {
+        auto* skel = new QTreeWidgetItem(this);
+        if (hier.present) {
+            skel->setText(0, QString("Skeleton: %1")
+                                 .arg(QString::fromStdString(hier.name)));
+            skel->setText(1, QString("%1 bones (in this file)")
+                                 .arg(hier.pivots.size()));
+            for (const auto& p : hier.pivots) {
+                auto* b = new QTreeWidgetItem(skel);
+                b->setText(0, QString::fromStdString(p.name));
+                b->setText(1, p.parentIdx == 0xffffffffu
+                                  ? "root"
+                                  : QString("parent #%1").arg(p.parentIdx));
+            }
+        } else if (!model->hlodHierarchyName().empty()) {
+            skel->setText(
+                0, QString("Skeleton: %1")
+                       .arg(QString::fromStdString(model->hlodHierarchyName())));
+            skel->setText(1, "external file (e.g. *_SKL.w3d)");
+        }
+    }
+
     const auto& meshes = model->meshes();
     for (int i = 0; i < int(meshes.size()); ++i) {
         const auto& m = meshes[i];

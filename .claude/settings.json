@@ -6,7 +6,14 @@
       "PowerShell($e=\"c:/Work/Generals/W3DEdit/build/Release/edit_test.exe\"; foreach\\($f in @\\(\"AVLeopard.W3D\",\"NBTeslaCoil_a.W3D\"\\)\\){ \"=== $f ===\"; & $e \"c:/Work/Generals/W3DEdit/Data/$f\" })",
       "Bash(python -c ' *)",
       "PowerShell(cmake --build \"c:/Work/Generals/W3DEdit/build\" --config Release --target W3DEdit roundtrip_test edit_test 2>&1)",
-      "PowerShell(ctest --test-dir \"c:/Work/Generals/W3DEdit/build\" -C Release 2>&1)"
+      "PowerShell(ctest --test-dir \"c:/Work/Generals/W3DEdit/build\" -C Release 2>&1)",
+      "PowerShell(cmake -S \"c:/Work/Generals/W3DEdit\" -B \"c:/Work/Generals/W3DEdit/build\" 2>&1)",
+      "PowerShell(cmake --build \"c:/Work/Generals/W3DEdit/build\" --config Release --target edit_test 2>&1)",
+      "PowerShell(& \"c:/Work/Generals/W3DEdit/build/Release/edit_test.exe\" \"c:/Work/Generals/W3DEdit/Data/AIRNGR_SKN.w3d\")",
+      "PowerShell(\"=== run skin edit_test ===\")",
+      "PowerShell(\"=== full ctest ===\")",
+      "PowerShell(& \"c:/Work/Generals/W3DEdit/build/Release/edit_test.exe\" \"c:/Work/Generals/W3DEdit/Data/AVLeopard.W3D\")",
+      "PowerShell(\"=== run both edit cases verbosely ===\")"
     ]
   }
 }

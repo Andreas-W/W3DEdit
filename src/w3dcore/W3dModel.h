@@ -63,6 +63,13 @@ public:
     const std::vector<Mesh>& meshes() const { return meshes_; }
     const std::vector<HLodSubObject>& subObjects() const { return subObjects_; }
 
+    // Name of the skeleton this model's HLOD binds to. For skin (SKN) models
+    // this references an EXTERNAL skeleton file (e.g. "AIRNGR_SKL"); for
+    // self-contained models it equals the embedded hierarchy name. Empty if no
+    // HLOD. See hierarchy().present to tell whether the skeleton is in-file.
+    const std::string& hlodHierarchyName() const { return hlodHierName_; }
+    bool hasHLod() const { return hasHLod_; }
+
     // Distinct texture names across all meshes.
     std::vector<std::string> allTextureNames() const;
 
@@ -99,6 +106,8 @@ private:
     Hierarchy               hierarchy_;
     std::vector<Mesh>       meshes_;
     std::vector<HLodSubObject> subObjects_;
+    std::string             hlodHierName_;
+    bool                    hasHLod_ = false;
 };
 
 } // namespace w3d

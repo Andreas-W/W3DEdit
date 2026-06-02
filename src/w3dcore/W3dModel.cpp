@@ -84,6 +84,8 @@ void W3dModel::rebuild() {
     hierarchy_ = {};
     meshes_.clear();
     subObjects_.clear();
+    hlodHierName_.clear();
+    hasHLod_ = false;
     parseHierarchy();
     parseMeshes();
     parseHLod();
@@ -195,6 +197,14 @@ void W3dModel::parseHLod() {
     for (const auto& top : chunks_) {
         if (top.id != W3D_CHUNK_HLOD)
             continue;
+        hasHLod_ = true;
+        if (const W3dChunk* h = top.findChild(W3D_CHUNK_HLOD_HEADER)) {
+            // W3dHLodHeaderStruct: Version(4),LodCount(4),Name[16]@8,HierName[16]@24
+            if (h->data.size() >= 40) {
+                const char* p = reinterpret_cast<const char*>(h->data.data());
+                hlodHierName_ = fixedName(p + 24, W3D_NAME_LEN);
+            }
+        }
         // Walk every LOD_ARRAY's sub-objects (use the first/highest LOD).
         const W3dChunk* arr = top.findChild(W3D_CHUNK_HLOD_LOD_ARRAY);
         if (!arr)
@@ -329,6 +339,24 @@ int W3dModel::renameModel(const std::string& newBaseIn, std::string* error) {
     int changed = 0;
     bool overflow = false;
 
+    // Rewrite a "Container.Part" name in a char[32] field at offset off: if the
+    // part before the first '.' equals oldBase, swap in newBase, keeping the
+    // ".Part" suffix. Used by HLOD sub-objects and BOX/SPHERE/RING primitives,
+    // whose names must stay consistent with the renamed container.
+    auto renamePrefix32 = [&](std::vector<uint8>& d, size_t off) {
+        std::string full = readFixed(d, off, 32);
+        auto dot = full.find('.');
+        std::string prefix = (dot == std::string::npos) ? full : full.substr(0, dot);
+        if (!iequals(prefix, oldBase))
+            return;
+        std::string rest = (dot == std::string::npos) ? std::string() : full.substr(dot);
+        std::string replaced = newBase + rest;
+        if (replaced.size() > 31) // char[32] -> 31 + NUL
+            overflow = true;
+        else if (writeFixed(d, off, 32, replaced))
+            ++changed;
+    };
+
     // Recursive walk; rewrite the specific name fields in each header chunk.
     std::vector<W3dChunk*> stack;
     for (auto& c : chunks_)
@@ -358,23 +386,14 @@ int W3dModel::renameModel(const std::string& newBaseIn, std::string* error) {
             if (iequals(readFixed(d, 20, 16), oldBase) &&
                 writeFixed(d, 20, 16, newBase)) ++changed;
             break;
-        case W3D_CHUNK_HLOD_SUB_OBJECT: { // BoneIndex(4), Name[32]@4 "base.part"
-            std::string full = readFixed(d, 4, 32);
-            auto dot = full.find('.');
-            std::string prefix = (dot == std::string::npos) ? full
-                                                             : full.substr(0, dot);
-            if (iequals(prefix, oldBase)) {
-                std::string rest =
-                    (dot == std::string::npos) ? std::string() : full.substr(dot);
-                std::string replaced = newBase + rest;
-                if (replaced.size() > 31) { // char[32] -> 31 + NUL
-                    overflow = true;
-                } else if (writeFixed(d, 4, 32, replaced)) {
-                    ++changed;
-                }
-            }
+        case W3D_CHUNK_HLOD_SUB_OBJECT: // BoneIndex(4), Name[32]@4 "base.part"
+            renamePrefix32(d, 4);
             break;
-        }
+        case W3D_CHUNK_BOX:    // Version(4),Attributes(4),Name[32]@8 "base.part"
+        case W3D_CHUNK_SPHERE: // same header layout as box
+        case W3D_CHUNK_RING:
+            renamePrefix32(d, 8);
+            break;
         default:
             break;
         }

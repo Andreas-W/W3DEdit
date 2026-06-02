@@ -5,7 +5,9 @@
 #include "W3dModel.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace fs = std::filesystem;
 using namespace w3d;
@@ -72,6 +74,7 @@ int main(int argc, char** argv) {
     W3dModel m2;
     if (!m2.load(in, &err)) { std::cerr << "reload for rename failed\n"; return 1; }
     std::string oldBase = m2.modelName();
+    std::string skelBefore = m2.hlodHierarchyName(); // external skeleton link (SKN)
     std::string newBase = "RENAMEDMODEL";
     std::string rerr;
     int fields = m2.renameModel(newBase, &rerr);
@@ -83,17 +86,40 @@ int main(int argc, char** argv) {
     if (!m3.load(tmp2.string(), &err)) { std::cerr << "reload2 failed\n"; return 1; }
     bool nameOk = (m3.modelName() == newBase) && (m3.modelName() != oldBase);
     bool clean2 = roundtripsClean(tmp2.string());
+    // No name field anywhere may still hold the old base name after a rename
+    // (a stale reference detaches that sub-object — this is what broke skin BOX
+    // names). The external skeleton link uses a different name, so 0 expected.
+    bool noStaleRefs = true;
+    if (!oldBase.empty()) {
+        std::ifstream rf(tmp2.string(), std::ios::binary);
+        std::string hay((std::istreambuf_iterator<char>(rf)),
+                        std::istreambuf_iterator<char>());
+        noStaleRefs = (hay.find(oldBase) == std::string::npos);
+    }
     // sub-object prefixes must have been updated too
     bool subObjOk = true;
     for (const auto& so : m3.subObjects())
         if (so.name.rfind(oldBase + ".", 0) == 0) subObjOk = false;
+    // Skeleton-link rule:
+    //  - external skeleton (skelBefore != oldBase, e.g. SKN -> *_SKL): the HLOD
+    //    HierarchyName must stay untouched or the skin detaches from its bones.
+    //  - self-contained (skelBefore == oldBase): the in-file hierarchy is the
+    //    model itself, so the link is renamed along with it.
+    bool externalSkeleton = !skelBefore.empty() && skelBefore != oldBase;
+    bool skelLinkOk = externalSkeleton
+                          ? (m3.hlodHierarchyName() == skelBefore)
+                          : (skelBefore.empty() ||
+                             m3.hlodHierarchyName() == newBase);
     std::cout << "renamed file: modelName=" << m3.modelName()
               << " nameOk=" << nameOk << " subObjOk=" << subObjOk
+              << " skeletonLink=" << (skelBefore.empty() ? "(none)" : skelBefore)
+              << " skelLinkOk=" << skelLinkOk
+              << " noStaleRefs=" << noStaleRefs
               << " structurallyValid=" << clean2 << "\n";
     fs::remove(tmp2);
 
     bool ok = hasNew && !hasOld && clean && fields > 0 && nameOk && subObjOk &&
-              clean2;
+              skelLinkOk && noStaleRefs && clean2;
     std::cout << (ok ? "EDIT TEST OK" : "EDIT TEST FAIL") << "\n";
     return ok ? 0 : 1;
 }

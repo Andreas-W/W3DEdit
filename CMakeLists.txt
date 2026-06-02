@@ -27,6 +27,9 @@ add_executable(w3dtool tools/w3dtool.cpp)
 target_link_libraries(w3dtool PRIVATE w3dcore)
 add_test(NAME edit_fidelity
          COMMAND edit_test "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D")
+# Skin model: rename must preserve the external skeleton (HLOD HierarchyName).
+add_test(NAME edit_fidelity_skin
+         COMMAND edit_test "${CMAKE_SOURCE_DIR}/Data/AIRNGR_SKN.w3d")
 
 # --- GUI application (Qt6) ----------------------------------------------------
 option(W3DEDIT_BUILD_GUI "Build the Qt GUI application" ON)

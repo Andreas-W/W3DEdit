@@ -22,6 +22,12 @@ rename textures, and saves under a new name.
   `.dds/.tga/.png/.bmp/.jpg`.
 - **Texture decoding**: DDS (DXT1/3/5 + uncompressed RGB/RGBA) and TGA
   (uncompressed + RLE, 24/32-bit) decoded in-process; other formats via Qt.
+- **Skinned infantry models** (`*_SKN.w3d` + external `*_SKL.w3d` skeleton):
+  read, rename, retexture and write all work. The subobject tree shows the
+  referenced skeleton (external for a SKN, in-file bones for a SKL). Renaming a
+  skin rewrites its own name (HLOD/container/sub-object) but **preserves the
+  HLOD `HierarchyName`** so the link to the external `_SKL` skeleton is not
+  broken. (Posed display of a skin requires its skeleton — not rendered yet.)
 - **Save As** to a new `.W3D`. The embedded **internal model name** (which
   Generals uses to identify the model — `HIERARCHY_HEADER.Name`, `HLOD_HEADER`
   Name/HierarchyName, every `MESH_HEADER3.ContainerName`, `HLOD_SUB_OBJECT` name
