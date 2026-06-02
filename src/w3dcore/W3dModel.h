@@ -27,11 +27,25 @@ struct Hierarchy {
     std::vector<Pivot> pivots;
 };
 
+// Where a texture is referenced: which render pass and texture stage.
+struct TexUsage {
+    int pass = 0;
+    int stage = 0;
+};
+
 // One texture name reference, with a pointer to the TEXTURE_NAME leaf so the
 // UI can rename it in place.
 struct TextureRef {
-    std::string name;
-    W3dChunk*   nameChunk = nullptr; // TEXTURE_NAME (0x32) leaf
+    std::string             name;
+    W3dChunk*               nameChunk = nullptr; // TEXTURE_NAME (0x32) leaf
+    std::vector<TexUsage>   usages;               // passes/stages using it
+};
+
+// One MATERIAL_PASS (0x38): which vertex materials and per-stage textures it
+// uses (indices into the mesh's material / texture arrays; distinct values).
+struct MeshPass {
+    std::vector<uint32>              materialIds;     // VERTEX_MATERIAL_IDS 0x39
+    std::vector<std::vector<uint32>> stageTextureIds; // [stage] TEXTURE_IDS 0x49
 };
 
 struct Mesh {
@@ -45,7 +59,15 @@ struct Mesh {
     std::vector<W3dTexCoordStruct>     texcoords; // pass 0 / stage 0, may be empty
     std::vector<std::string>     materialNames;   // VERTEX_MATERIAL_NAME (0x2C)
     std::vector<TextureRef>      textures;         // TEXTURE_NAME (0x32)
+    std::vector<MeshPass>        passes;           // MATERIAL_PASS (0x38)
     const W3dChunk*              chunk = nullptr;  // owning MESH chunk
+};
+
+// Aggregated entry for the model-wide Material List view.
+struct MaterialEntry {
+    std::string              name;     // vertex material name
+    std::vector<std::string> textures; // distinct textures paired with it
+    std::vector<std::string> objects;  // distinct meshes that use it
 };
 
 struct HLodSubObject {
@@ -72,6 +94,10 @@ public:
 
     // Distinct texture names across all meshes.
     std::vector<std::string> allTextureNames() const;
+
+    // Model-wide list of vertex materials, each with the textures it is paired
+    // with (via passes) and the meshes that use it.
+    std::vector<MaterialEntry> materialList() const;
 
     // Rename every TEXTURE_NAME whose current value equals oldName.
     // Returns count changed. Re-derives typed views afterward.

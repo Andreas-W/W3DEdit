@@ -1,17 +1,21 @@
 #include "MainWindow.h"
 
+#include "MaterialListWidget.h"
 #include "MaterialPanel.h"
 #include "OptionsDialog.h"
 #include "SubobjectTree.h"
 #include "ViewportWidget.h"
 
+#include <QCloseEvent>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QStatusBar>
+#include <QTabWidget>
 
 namespace gui {
 
@@ -22,10 +26,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     viewport_ = new ViewportWidget(this);
     setCentralWidget(viewport_);
 
+    // Left panel: toggle between the Subobjects tree and the Material list.
     tree_ = new SubobjectTree(this);
-    auto* treeDock = new QDockWidget("Subobjects", this);
-    treeDock->setWidget(tree_);
-    addDockWidget(Qt::LeftDockWidgetArea, treeDock);
+    matList_ = new MaterialListWidget(this);
+    leftTabs_ = new QTabWidget(this);
+    leftTabs_->addTab(tree_, "Subobjects");
+    leftTabs_->addTab(matList_, "Materials");
+    auto* leftDock = new QDockWidget("Browser", this);
+    leftDock->setWidget(leftTabs_);
+    addDockWidget(Qt::LeftDockWidgetArea, leftDock);
 
     materials_ = new MaterialPanel(this);
     auto* matDock = new QDockWidget("Materials & Textures", this);
@@ -45,9 +54,66 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             &MaterialPanel::showMesh);
     connect(materials_, &MaterialPanel::textureRenamed, this,
             &MainWindow::onTextureRenamed);
+    connect(matList_, &MaterialListWidget::objectActivated, this,
+            &MainWindow::selectMeshByName);
+    connect(matList_, &MaterialListWidget::textureRenamed, this,
+            &MainWindow::onTextureRenamed);
+
+    // Restore most-recently-used folders.
+    QSettings s("W3DEdit", "W3DEdit");
+    lastOpenDir_ = s.value("lastOpenDir").toString();
+    lastSaveDir_ = s.value("lastSaveDir").toString();
 
     applyTextureFolders();
     statusBar()->showMessage("Open a .W3D file to begin.");
+}
+
+void MainWindow::setDirty(bool dirty) {
+    if (dirty_ == dirty)
+        return;
+    dirty_ = dirty;
+    QString title = "W3DEdit";
+    if (!currentPath_.isEmpty())
+        title += " — " + QFileInfo(currentPath_).fileName();
+    if (dirty_)
+        title += " *";
+    setWindowTitle(title);
+}
+
+bool MainWindow::confirmDiscardChanges() {
+    if (!dirty_)
+        return true;
+    auto r = QMessageBox::warning(
+        this, "Unsaved changes",
+        "This model has unsaved changes. Save before continuing?",
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    if (r == QMessageBox::Cancel)
+        return false;
+    if (r == QMessageBox::Save) {
+        onSaveAs();
+        return !dirty_; // onSaveAs clears dirty_ on success
+    }
+    return true; // Discard
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (confirmDiscardChanges())
+        event->accept();
+    else
+        event->ignore();
+}
+
+void MainWindow::selectMeshByName(const QString& meshName) {
+    if (!model_)
+        return;
+    const auto& meshes = model_->meshes();
+    for (int i = 0; i < int(meshes.size()); ++i) {
+        if (QString::fromStdString(meshes[i].name) == meshName) {
+            leftTabs_->setCurrentWidget(tree_);
+            materials_->showMesh(i);
+            break;
+        }
+    }
 }
 
 void MainWindow::applyTextureFolders() {
@@ -71,9 +137,14 @@ void MainWindow::openFile(const QString& path) {
     locator_.setModelDir(QFileInfo(path).absolutePath().toStdString());
 
     tree_->populate(model_.get());
+    matList_->populate(model_.get());
     materials_->setContext(model_.get(), &locator_);
     viewport_->setModel(model_.get(), &locator_);
-    setWindowTitle("W3DEdit — " + QFileInfo(path).fileName());
+
+    lastOpenDir_ = QFileInfo(path).absolutePath();
+    QSettings("W3DEdit", "W3DEdit").setValue("lastOpenDir", lastOpenDir_);
+    dirty_ = true; // force setDirty(false) to refresh the title
+    setDirty(false);
     statusBar()->showMessage(
         QString("Loaded %1 — %2 meshes")
             .arg(QFileInfo(path).fileName())
@@ -81,7 +152,10 @@ void MainWindow::openFile(const QString& path) {
 }
 
 void MainWindow::onOpen() {
-    QString path = QFileDialog::getOpenFileName(this, "Open W3D model", {},
+    if (!confirmDiscardChanges())
+        return;
+    QString path = QFileDialog::getOpenFileName(this, "Open W3D model",
+                                                lastOpenDir_,
                                                 "W3D models (*.w3d *.W3D)");
     if (!path.isEmpty())
         openFile(path);
@@ -92,7 +166,8 @@ void MainWindow::onSaveAs() {
         QMessageBox::information(this, "Save As", "No model loaded.");
         return;
     }
-    QString path = QFileDialog::getSaveFileName(this, "Save W3D model as", {},
+    QString path = QFileDialog::getSaveFileName(this, "Save W3D model as",
+                                                lastSaveDir_,
                                                 "W3D models (*.w3d *.W3D)");
     if (path.isEmpty())
         return;
@@ -142,6 +217,7 @@ void MainWindow::onSaveAs() {
                             .arg(n);
             // typed views were rebuilt; refresh dependent UI
             tree_->populate(model_.get());
+            matList_->populate(model_.get());
             materials_->refresh();
             viewport_->setModel(model_.get(), &locator_);
         }
@@ -156,7 +232,9 @@ void MainWindow::onSaveAs() {
         return;
     }
     currentPath_ = path;
-    setWindowTitle("W3DEdit — " + QFileInfo(path).fileName());
+    lastSaveDir_ = QFileInfo(path).absolutePath();
+    QSettings("W3DEdit", "W3DEdit").setValue("lastSaveDir", lastSaveDir_);
+    setDirty(false);
     statusBar()->showMessage("Saved " + path + renameMsg);
 }
 
@@ -176,8 +254,11 @@ void MainWindow::onTextureRenamed(const QString& oldName,
     int n = model_->renameTexture(oldName.toStdString(), newName.toStdString());
     // Tree + viewport hold pointers into the (rebuilt) model; refresh them.
     tree_->populate(model_.get());
+    matList_->populate(model_.get());
     materials_->refresh();
     viewport_->setModel(model_.get(), &locator_);
+    if (n > 0)
+        setDirty(true);
     statusBar()->showMessage(
         QString("Renamed texture in %1 chunk(s): %2 -> %3")
             .arg(n)

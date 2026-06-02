@@ -179,14 +179,44 @@ void W3dModel::parseMeshes() {
             }
         }
 
-        // Pass 0 / stage 0 texcoords for the viewport.
-        if (const W3dChunk* pass = top.findChild(W3D_CHUNK_MATERIAL_PASS)) {
-            if (const W3dChunk* stage =
-                    pass->findChild(W3D_CHUNK_TEXTURE_STAGE)) {
-                if (const W3dChunk* uv =
-                        stage->findChild(W3D_CHUNK_STAGE_TEXCOORDS))
-                    m.texcoords = asArray<W3dTexCoordStruct>(*uv);
+        // Material passes: record which materials/textures each pass uses, and
+        // grab pass 0 / stage 0 texcoords for the viewport.
+        auto distinct = [](const W3dChunk& c) {
+            std::vector<uint32> v = asArray<uint32>(c), out;
+            for (uint32 x : v) {
+                bool dup = false;
+                for (uint32 e : out) if (e == x) { dup = true; break; }
+                if (!dup) out.push_back(x);
             }
+            return out;
+        };
+        for (const auto& passChunk : top.children) {
+            if (passChunk.id != W3D_CHUNK_MATERIAL_PASS)
+                continue;
+            int passIdx = int(m.passes.size());
+            MeshPass mp;
+            if (const W3dChunk* vmi =
+                    passChunk.findChild(W3D_CHUNK_VERTEX_MATERIAL_IDS))
+                mp.materialIds = distinct(*vmi);
+            int stageIdx = 0;
+            for (const auto& stage : passChunk.children) {
+                if (stage.id != W3D_CHUNK_TEXTURE_STAGE)
+                    continue;
+                std::vector<uint32> texIds;
+                if (const W3dChunk* tid = stage.findChild(W3D_CHUNK_TEXTURE_IDS))
+                    texIds = distinct(*tid);
+                mp.stageTextureIds.push_back(texIds);
+                for (uint32 ti : texIds)
+                    if (ti < m.textures.size())
+                        m.textures[ti].usages.push_back({passIdx, stageIdx});
+                if (passIdx == 0 && stageIdx == 0) {
+                    if (const W3dChunk* uv =
+                            stage.findChild(W3D_CHUNK_STAGE_TEXCOORDS))
+                        m.texcoords = asArray<W3dTexCoordStruct>(*uv);
+                }
+                ++stageIdx;
+            }
+            m.passes.push_back(std::move(mp));
         }
 
         meshes_.push_back(std::move(m));
@@ -264,6 +294,51 @@ std::vector<std::string> W3dModel::allTextureNames() const {
             if (!dup)
                 out.push_back(t.name);
         }
+    return out;
+}
+
+std::vector<MaterialEntry> W3dModel::materialList() const {
+    std::vector<MaterialEntry> out;
+    auto entryFor = [&](const std::string& name) -> MaterialEntry& {
+        for (auto& e : out)
+            if (e.name == name) return e;
+        out.push_back({name, {}, {}});
+        return out.back();
+    };
+    auto addUnique = [](std::vector<std::string>& v, const std::string& s) {
+        if (s.empty()) return;
+        for (const auto& e : v) if (e == s) return;
+        v.push_back(s);
+    };
+
+    for (const auto& m : meshes_) {
+        // Collect the textures used per pass so we can pair them with the
+        // materials referenced in the same pass.
+        for (size_t p = 0; p < m.passes.size(); ++p) {
+            const auto& pass = m.passes[p];
+            std::vector<std::string> passTextures;
+            for (const auto& stageIds : pass.stageTextureIds)
+                for (uint32 ti : stageIds)
+                    if (ti < m.textures.size())
+                        addUnique(passTextures, m.textures[ti].name);
+
+            // Materials referenced by this pass (default to all if unspecified).
+            std::vector<uint32> matIds = pass.materialIds;
+            if (matIds.empty())
+                for (uint32 i = 0; i < m.materialNames.size(); ++i)
+                    matIds.push_back(i);
+            for (uint32 mi : matIds) {
+                if (mi >= m.materialNames.size()) continue;
+                MaterialEntry& e = entryFor(m.materialNames[mi]);
+                addUnique(e.objects, m.name);
+                for (const auto& t : passTextures) addUnique(e.textures, t);
+            }
+        }
+        // Meshes with materials but no passes: still list the material + object.
+        if (m.passes.empty())
+            for (const auto& mn : m.materialNames)
+                addUnique(entryFor(mn).objects, m.name);
+    }
     return out;
 }
 

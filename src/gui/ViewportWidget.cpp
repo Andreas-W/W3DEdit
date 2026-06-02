@@ -193,11 +193,12 @@ void ViewportWidget::paintGL() {
     if (meshes_.empty() || !program_.isLinked())
         return;
 
-    QVector3D eye(center_.x() + distance_ * std::cos(pitch_) * std::sin(yaw_),
-                  center_.y() + distance_ * std::sin(pitch_),
-                  center_.z() + distance_ * std::cos(pitch_) * std::cos(yaw_));
+    // W3D models are Z-up: orbit in the XY plane with Z as the vertical axis.
+    QVector3D eye(center_.x() + distance_ * std::cos(pitch_) * std::cos(yaw_),
+                  center_.y() + distance_ * std::cos(pitch_) * std::sin(yaw_),
+                  center_.z() + distance_ * std::sin(pitch_));
     QMatrix4x4 view;
-    view.lookAt(eye, center_, QVector3D(0, 1, 0));
+    view.lookAt(eye, center_, QVector3D(0, 0, 1));
 
     program_.bind();
     for (auto& gm : meshes_) {
@@ -231,9 +232,9 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* e) {
         pitch_ = std::clamp(pitch_, -lim, lim);
         update();
     } else if (e->buttons() & Qt::RightButton) {
-        // pan
-        QVector3D right(std::cos(yaw_), 0, -std::sin(yaw_));
-        QVector3D up(0, 1, 0);
+        // pan in the Z-up frame: screen-right lies in the XY plane, screen-up is Z
+        QVector3D right(-std::sin(yaw_), std::cos(yaw_), 0);
+        QVector3D up(0, 0, 1);
         float s = distance_ * 0.0015f;
         center_ -= right * (d.x() * s);
         center_ += up * (d.y() * s);

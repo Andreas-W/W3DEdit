@@ -14,9 +14,16 @@ rename textures, and saves under a new name.
 - **3D viewport** (OpenGL, Qt): all meshes placed at hierarchy bind pose via the
   HLOD bone→pivot mapping, textured + simple directional lighting, orbit (LMB) /
   pan (RMB) / zoom (wheel).
-- **Subobject tree**: each mesh with its material names and texture names.
-- **Material/texture panel**: editable texture names; shows whether each texture
-  resolved to a file on disk and the resolved path.
+- **Left browser, two tabs**: *Subobjects* (each mesh with its material/texture
+  names, plus the skeleton/bones) and *Materials* — a model-wide list of vertex
+  materials, each showing the textures it is paired with and the objects that
+  use it. Texture names in the *Materials* tab are **double-click editable**
+  (renames that texture everywhere in the model), and double-clicking an object
+  jumps to it in the *Subobjects* tab.
+- **Material/texture panel**: editable texture names; shows the **pass/stage**
+  each texture is used in, whether it resolved to a file on disk, and the path.
+- **Quality of life**: remembers the last open/save folders; warns about unsaved
+  changes on exit; the 3D view uses **Z-up** (W3D convention).
 - **Texture search folders**: model's own folder first, then user-configured
   folders (Options dialog, persisted via QSettings). Case-insensitive, tries
   `.dds/.tga/.png/.bmp/.jpg`.

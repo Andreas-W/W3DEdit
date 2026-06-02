@@ -11,8 +11,9 @@ MaterialPanel::MaterialPanel(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     header_ = new QLabel("No subobject selected", this);
     table_ = new QTableWidget(this);
-    table_->setColumnCount(3);
-    table_->setHorizontalHeaderLabels({"Texture name (editable)", "Status", "Resolved path"});
+    table_->setColumnCount(4);
+    table_->setHorizontalHeaderLabels(
+        {"Texture name (editable)", "Used in", "Status", "Resolved path"});
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->setEditTriggers(QAbstractItemView::DoubleClicked |
                             QAbstractItemView::SelectedClicked);
@@ -59,6 +60,16 @@ void MaterialPanel::refresh() {
     for (int r = 0; r < int(mesh.textures.size()); ++r) {
         const auto& t = mesh.textures[r];
         auto* nameItem = new QTableWidgetItem(QString::fromStdString(t.name));
+
+        QString usedIn;
+        for (const auto& u : t.usages) {
+            if (!usedIn.isEmpty()) usedIn += ", ";
+            usedIn += QString("Pass %1 / Stage %2").arg(u.pass).arg(u.stage);
+        }
+        if (usedIn.isEmpty()) usedIn = "(not referenced by a pass)";
+        auto* usedItem = new QTableWidgetItem(usedIn);
+        usedItem->setFlags(usedItem->flags() & ~Qt::ItemIsEditable);
+
         std::string resolved =
             locator_ ? locator_->resolve(t.name) : std::string();
         auto* statusItem = new QTableWidgetItem(
@@ -69,8 +80,9 @@ void MaterialPanel::refresh() {
         if (resolved.empty())
             statusItem->setForeground(Qt::red);
         table_->setItem(r, 0, nameItem);
-        table_->setItem(r, 1, statusItem);
-        table_->setItem(r, 2, pathItem);
+        table_->setItem(r, 1, usedItem);
+        table_->setItem(r, 2, statusItem);
+        table_->setItem(r, 3, pathItem);
     }
     table_->resizeColumnsToContents();
     loading_ = false;

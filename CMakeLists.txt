@@ -43,6 +43,7 @@ if(W3DEDIT_BUILD_GUI)
             src/gui/ViewportWidget.cpp
             src/gui/SubobjectTree.cpp
             src/gui/MaterialPanel.cpp
+            src/gui/MaterialListWidget.cpp
             src/gui/OptionsDialog.cpp
             src/gui/TextureDecoder.cpp
         )
