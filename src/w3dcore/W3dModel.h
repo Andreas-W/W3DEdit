@@ -1,0 +1,104 @@
+// W3dModel.h — typed, read/edit view layered over the byte-preserving chunk
+// tree. Owns the chunk tree; typed accessors point back into it so edits
+// (texture renames) write straight into the bytes that get re-serialized.
+#pragma once
+
+#include "ChunkTree.h"
+#include "W3dStructs.h"
+
+#include <array>
+#include <string>
+#include <vector>
+
+namespace w3d {
+
+struct Pivot {
+    std::string         name;
+    uint32              parentIdx = 0xffffffff;
+    W3dVectorStruct     translation{};
+    W3dQuaternionStruct rotation{};
+    // World bind-pose transform as a 4x4 column-major matrix (OpenGL layout).
+    std::array<float, 16> worldMatrix{};
+};
+
+struct Hierarchy {
+    bool               present = false;
+    std::string        name;
+    std::vector<Pivot> pivots;
+};
+
+// One texture name reference, with a pointer to the TEXTURE_NAME leaf so the
+// UI can rename it in place.
+struct TextureRef {
+    std::string name;
+    W3dChunk*   nameChunk = nullptr; // TEXTURE_NAME (0x32) leaf
+};
+
+struct Mesh {
+    std::string                  name;          // MeshName
+    std::string                  containerName; // ContainerName
+    uint32                       numTris = 0;
+    uint32                       numVerts = 0;
+    std::vector<W3dVectorStruct> vertices;
+    std::vector<W3dVectorStruct> normals;
+    std::vector<std::array<uint32, 3>> triangles;
+    std::vector<W3dTexCoordStruct>     texcoords; // pass 0 / stage 0, may be empty
+    std::vector<std::string>     materialNames;   // VERTEX_MATERIAL_NAME (0x2C)
+    std::vector<TextureRef>      textures;         // TEXTURE_NAME (0x32)
+    const W3dChunk*              chunk = nullptr;  // owning MESH chunk
+};
+
+struct HLodSubObject {
+    uint32      boneIndex = 0;
+    std::string name; // "container.mesh"
+};
+
+class W3dModel {
+public:
+    bool load(const std::string& path, std::string* error = nullptr);
+    bool saveAs(const std::string& path, std::string* error = nullptr);
+
+    const std::string& path() const { return path_; }
+    const Hierarchy& hierarchy() const { return hierarchy_; }
+    const std::vector<Mesh>& meshes() const { return meshes_; }
+    const std::vector<HLodSubObject>& subObjects() const { return subObjects_; }
+
+    // Distinct texture names across all meshes.
+    std::vector<std::string> allTextureNames() const;
+
+    // Rename every TEXTURE_NAME whose current value equals oldName.
+    // Returns count changed. Re-derives typed views afterward.
+    int renameTexture(const std::string& oldName, const std::string& newName);
+
+    // The model's internal base name (HIERARCHY/HLOD name) — conventionally
+    // equal to the filename stem.
+    std::string modelName() const { return modelName_; }
+
+    // Rewrite the embedded internal model name (HIERARCHY_HEADER, HLOD_HEADER
+    // Name+HierarchyName, every MESH_HEADER3.ContainerName, HLOD_SUB_OBJECT
+    // name prefixes, ANIMATION_HEADER Name+HierarchyName) from the current base
+    // to newBase. Fixed-width fields, so no chunk sizes change. Part/mesh names
+    // are preserved. newBase is truncated to fit (15 chars for char[16]); on
+    // overflow of a sub-object name the field is left unchanged and *error is
+    // set (but other fields still update). Returns number of fields rewritten.
+    int renameModel(const std::string& newBase, std::string* error = nullptr);
+
+    // Bind-pose model matrix for a mesh, resolved through HLOD->bone->pivot.
+    std::array<float, 16> meshWorldMatrix(const Mesh& mesh) const;
+
+private:
+    void rebuild();
+    void parseHierarchy();
+    void parseMeshes();
+    void parseHLod();
+    void computeBindPose();
+
+    std::string             path_;
+    std::string             modelName_;
+    std::vector<W3dChunk>   chunks_;
+    Hierarchy               hierarchy_;
+    std::vector<Mesh>       meshes_;
+    std::vector<HLodSubObject> subObjects_;
+};
+
+} // namespace w3d

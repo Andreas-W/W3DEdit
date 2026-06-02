@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.21)
+project(W3DEdit LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+# --- Core library (no GUI dependency) ----------------------------------------
+add_library(w3dcore STATIC
+    src/w3dcore/ChunkTree.cpp
+    src/w3dcore/W3dModel.cpp
+    src/w3dcore/TextureLocator.cpp
+)
+target_include_directories(w3dcore PUBLIC src/w3dcore)
+
+# --- Round-trip test (core only) ---------------------------------------------
+enable_testing()
+add_executable(roundtrip_test tests/roundtrip_test.cpp)
+target_link_libraries(roundtrip_test PRIVATE w3dcore)
+add_test(NAME roundtrip
+         COMMAND roundtrip_test "${CMAKE_SOURCE_DIR}/Data")
+
+add_executable(edit_test tests/edit_test.cpp)
+target_link_libraries(edit_test PRIVATE w3dcore)
+
+add_executable(w3dtool tools/w3dtool.cpp)
+target_link_libraries(w3dtool PRIVATE w3dcore)
+add_test(NAME edit_fidelity
+         COMMAND edit_test "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D")
+
+# --- GUI application (Qt6) ----------------------------------------------------
+option(W3DEDIT_BUILD_GUI "Build the Qt GUI application" ON)
+if(W3DEDIT_BUILD_GUI)
+    find_package(Qt6 COMPONENTS Widgets OpenGLWidgets QUIET)
+    if(Qt6_FOUND)
+        qt_standard_project_setup()
+        qt_add_executable(W3DEdit
+            src/gui/main.cpp
+            src/gui/MainWindow.cpp
+            src/gui/ViewportWidget.cpp
+            src/gui/SubobjectTree.cpp
+            src/gui/MaterialPanel.cpp
+            src/gui/OptionsDialog.cpp
+            src/gui/TextureDecoder.cpp
+        )
+        target_include_directories(W3DEdit PRIVATE src/gui third_party)
+        target_link_libraries(W3DEdit PRIVATE
+            w3dcore Qt6::Widgets Qt6::OpenGLWidgets)
+        set_target_properties(W3DEdit PROPERTIES WIN32_EXECUTABLE ON)
+    else()
+        message(WARNING "Qt6 not found; skipping GUI target. "
+                        "Set CMAKE_PREFIX_PATH to your Qt install.")
+    endif()
+endif()

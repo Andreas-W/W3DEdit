@@ -1,0 +1,393 @@
+#include "W3dModel.h"
+
+#include <cstring>
+
+namespace w3d {
+
+namespace {
+
+// Read a fixed char[N] field as a std::string (stop at first NUL).
+std::string fixedName(const char* p, size_t n) {
+    size_t len = 0;
+    while (len < n && p[len] != '\0') ++len;
+    return std::string(p, len);
+}
+
+// Read a NUL-terminated string from a leaf chunk's raw bytes.
+std::string leafString(const W3dChunk& c) {
+    const char* p = reinterpret_cast<const char*>(c.data.data());
+    size_t n = c.data.size();
+    size_t len = 0;
+    while (len < n && p[len] != '\0') ++len;
+    return std::string(p, len);
+}
+
+// Interpret a leaf chunk's bytes as a packed array of T.
+template <typename T>
+std::vector<T> asArray(const W3dChunk& c) {
+    std::vector<T> out;
+    size_t count = c.data.size() / sizeof(T);
+    out.resize(count);
+    if (count)
+        std::memcpy(out.data(), c.data.data(), count * sizeof(T));
+    return out;
+}
+
+using Mat4 = std::array<float, 16>; // column-major
+
+Mat4 identity() {
+    return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+}
+
+Mat4 multiply(const Mat4& a, const Mat4& b) { // a * b, column-major
+    Mat4 r{};
+    for (int col = 0; col < 4; ++col)
+        for (int row = 0; row < 4; ++row) {
+            float s = 0;
+            for (int k = 0; k < 4; ++k)
+                s += a[k * 4 + row] * b[col * 4 + k];
+            r[col * 4 + row] = s;
+        }
+    return r;
+}
+
+// Local transform from a quaternion (x,y,z,w) + translation, column-major.
+Mat4 makeLocal(const W3dQuaternionStruct& q, const W3dVectorStruct& t) {
+    float x = q.Q[0], y = q.Q[1], z = q.Q[2], w = q.Q[3];
+    float xx = x * x, yy = y * y, zz = z * z;
+    float xy = x * y, xz = x * z, yz = y * z;
+    float wx = w * x, wy = w * y, wz = w * z;
+    Mat4 m = identity();
+    m[0] = 1 - 2 * (yy + zz); m[1] = 2 * (xy + wz);     m[2] = 2 * (xz - wy);
+    m[4] = 2 * (xy - wz);     m[5] = 1 - 2 * (xx + zz); m[6] = 2 * (yz + wx);
+    m[8] = 2 * (xz + wy);     m[9] = 2 * (yz - wx);     m[10] = 1 - 2 * (xx + yy);
+    m[12] = t.X; m[13] = t.Y; m[14] = t.Z;
+    return m;
+}
+
+} // namespace
+
+bool W3dModel::load(const std::string& path, std::string* error) {
+    chunks_.clear();
+    if (!readW3DFile(path, chunks_, error))
+        return false;
+    path_ = path;
+    rebuild();
+    return true;
+}
+
+bool W3dModel::saveAs(const std::string& path, std::string* error) {
+    return writeW3DFile(path, chunks_, error);
+}
+
+void W3dModel::rebuild() {
+    hierarchy_ = {};
+    meshes_.clear();
+    subObjects_.clear();
+    parseHierarchy();
+    parseMeshes();
+    parseHLod();
+    computeBindPose();
+
+    // Internal model base name: prefer hierarchy name, else first container.
+    modelName_ = hierarchy_.name;
+    if (modelName_.empty())
+        for (const auto& m : meshes_)
+            if (!m.containerName.empty()) { modelName_ = m.containerName; break; }
+}
+
+void W3dModel::parseHierarchy() {
+    for (const auto& top : chunks_) {
+        if (top.id != W3D_CHUNK_HIERARCHY)
+            continue;
+        hierarchy_.present = true;
+        if (const W3dChunk* h = top.findChild(W3D_CHUNK_HIERARCHY_HEADER)) {
+            if (h->data.size() >= sizeof(W3dHierarchyStruct)) {
+                const auto* hs =
+                    reinterpret_cast<const W3dHierarchyStruct*>(h->data.data());
+                hierarchy_.name = fixedName(hs->Name, W3D_NAME_LEN);
+            }
+        }
+        if (const W3dChunk* pv = top.findChild(W3D_CHUNK_PIVOTS)) {
+            auto raw = asArray<W3dPivotStruct>(*pv);
+            for (const auto& ps : raw) {
+                Pivot p;
+                p.name = fixedName(ps.Name, W3D_NAME_LEN);
+                p.parentIdx = ps.ParentIdx;
+                p.translation = ps.Translation;
+                p.rotation = ps.Rotation;
+                hierarchy_.pivots.push_back(p);
+            }
+        }
+        break;
+    }
+}
+
+void W3dModel::parseMeshes() {
+    for (const auto& top : chunks_) {
+        if (top.id != W3D_CHUNK_MESH)
+            continue;
+        Mesh m;
+        m.chunk = &top;
+
+        if (const W3dChunk* h = top.findChild(W3D_CHUNK_MESH_HEADER3)) {
+            if (h->data.size() >= sizeof(W3dMeshHeader3Struct)) {
+                const auto* hs =
+                    reinterpret_cast<const W3dMeshHeader3Struct*>(h->data.data());
+                m.name = fixedName(hs->MeshName, W3D_NAME_LEN);
+                m.containerName = fixedName(hs->ContainerName, W3D_NAME_LEN);
+                m.numTris = hs->NumTris;
+                m.numVerts = hs->NumVertices;
+            }
+        }
+        if (const W3dChunk* v = top.findChild(W3D_CHUNK_VERTICES))
+            m.vertices = asArray<W3dVectorStruct>(*v);
+        if (const W3dChunk* n = top.findChild(W3D_CHUNK_VERTEX_NORMALS))
+            m.normals = asArray<W3dVectorStruct>(*n);
+        if (const W3dChunk* t = top.findChild(W3D_CHUNK_TRIANGLES)) {
+            auto tris = asArray<W3dTriStruct>(*t);
+            m.triangles.reserve(tris.size());
+            for (const auto& tr : tris)
+                m.triangles.push_back({tr.Vindex[0], tr.Vindex[1], tr.Vindex[2]});
+        }
+
+        // Material names: VERTEX_MATERIALS -> VERTEX_MATERIAL -> NAME
+        if (const W3dChunk* vms = top.findChild(W3D_CHUNK_VERTEX_MATERIALS)) {
+            for (const auto& vm : vms->children) {
+                if (vm.id != W3D_CHUNK_VERTEX_MATERIAL)
+                    continue;
+                if (const W3dChunk* nm =
+                        vm.findChild(W3D_CHUNK_VERTEX_MATERIAL_NAME))
+                    m.materialNames.push_back(leafString(*nm));
+            }
+        }
+
+        // Texture names: TEXTURES -> TEXTURE -> TEXTURE_NAME (keep editable ptr)
+        if (W3dChunk* texs =
+                const_cast<W3dChunk&>(top).findChild(W3D_CHUNK_TEXTURES)) {
+            for (auto& tex : texs->children) {
+                if (tex.id != W3D_CHUNK_TEXTURE)
+                    continue;
+                if (W3dChunk* nm = tex.findChild(W3D_CHUNK_TEXTURE_NAME)) {
+                    TextureRef ref;
+                    ref.name = leafString(*nm);
+                    ref.nameChunk = nm;
+                    m.textures.push_back(ref);
+                }
+            }
+        }
+
+        // Pass 0 / stage 0 texcoords for the viewport.
+        if (const W3dChunk* pass = top.findChild(W3D_CHUNK_MATERIAL_PASS)) {
+            if (const W3dChunk* stage =
+                    pass->findChild(W3D_CHUNK_TEXTURE_STAGE)) {
+                if (const W3dChunk* uv =
+                        stage->findChild(W3D_CHUNK_STAGE_TEXCOORDS))
+                    m.texcoords = asArray<W3dTexCoordStruct>(*uv);
+            }
+        }
+
+        meshes_.push_back(std::move(m));
+    }
+}
+
+void W3dModel::parseHLod() {
+    for (const auto& top : chunks_) {
+        if (top.id != W3D_CHUNK_HLOD)
+            continue;
+        // Walk every LOD_ARRAY's sub-objects (use the first/highest LOD).
+        const W3dChunk* arr = top.findChild(W3D_CHUNK_HLOD_LOD_ARRAY);
+        if (!arr)
+            continue;
+        for (const auto& so : arr->children) {
+            if (so.id != W3D_CHUNK_HLOD_SUB_OBJECT)
+                continue;
+            if (so.data.size() >= sizeof(W3dHLodSubObjectStruct)) {
+                const auto* s =
+                    reinterpret_cast<const W3dHLodSubObjectStruct*>(
+                        so.data.data());
+                HLodSubObject obj;
+                obj.boneIndex = s->BoneIndex;
+                obj.name = fixedName(s->Name, 2 * W3D_NAME_LEN);
+                subObjects_.push_back(obj);
+            }
+        }
+        break;
+    }
+}
+
+void W3dModel::computeBindPose() {
+    auto& pivots = hierarchy_.pivots;
+    for (size_t i = 0; i < pivots.size(); ++i) {
+        Mat4 local = makeLocal(pivots[i].rotation, pivots[i].translation);
+        if (pivots[i].parentIdx == 0xffffffff ||
+            pivots[i].parentIdx >= i) { // root or no valid parent
+            pivots[i].worldMatrix = local;
+        } else {
+            pivots[i].worldMatrix =
+                multiply(pivots[pivots[i].parentIdx].worldMatrix, local);
+        }
+    }
+}
+
+std::array<float, 16> W3dModel::meshWorldMatrix(const Mesh& mesh) const {
+    std::string full = mesh.containerName.empty()
+                           ? mesh.name
+                           : mesh.containerName + "." + mesh.name;
+    for (const auto& so : subObjects_) {
+        if (so.name == full || so.name == mesh.name) {
+            if (so.boneIndex < hierarchy_.pivots.size())
+                return hierarchy_.pivots[so.boneIndex].worldMatrix;
+            break;
+        }
+    }
+    return identity();
+}
+
+std::vector<std::string> W3dModel::allTextureNames() const {
+    std::vector<std::string> out;
+    for (const auto& m : meshes_)
+        for (const auto& t : m.textures) {
+            bool dup = false;
+            for (const auto& e : out)
+                if (e == t.name) { dup = true; break; }
+            if (!dup)
+                out.push_back(t.name);
+        }
+    return out;
+}
+
+int W3dModel::renameTexture(const std::string& oldName,
+                            const std::string& newName) {
+    int changed = 0;
+    // Walk the chunk tree directly so we catch every TEXTURE_NAME leaf.
+    std::vector<W3dChunk*> stack;
+    for (auto& c : chunks_)
+        stack.push_back(&c);
+    while (!stack.empty()) {
+        W3dChunk* c = stack.back();
+        stack.pop_back();
+        if (c->id == W3D_CHUNK_TEXTURE_NAME && !c->hasSubchunks) {
+            if (leafString(*c) == oldName) {
+                c->data.assign(newName.begin(), newName.end());
+                c->data.push_back('\0'); // keep NUL terminator
+                ++changed;
+            }
+        }
+        for (auto& ch : c->children)
+            stack.push_back(&ch);
+    }
+    if (changed)
+        rebuild(); // refresh typed views + pointers
+    return changed;
+}
+
+namespace {
+
+bool iequals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i]))
+            return false;
+    return true;
+}
+
+// Overwrite a fixed char[n] field at offset off with s (NUL-padded). Returns
+// true if anything was written. Does not change the chunk's size.
+bool writeFixed(std::vector<uint8>& data, size_t off, size_t n,
+                const std::string& s) {
+    if (off + n > data.size())
+        return false;
+    for (size_t i = 0; i < n; ++i)
+        data[off + i] = (i < s.size()) ? uint8(s[i]) : 0;
+    return true;
+}
+
+// Read a fixed char[n] field as string (stop at NUL).
+std::string readFixed(const std::vector<uint8>& data, size_t off, size_t n) {
+    if (off + n > data.size())
+        return {};
+    const char* p = reinterpret_cast<const char*>(data.data()) + off;
+    size_t len = 0;
+    while (len < n && p[len] != '\0') ++len;
+    return std::string(p, len);
+}
+
+} // namespace
+
+int W3dModel::renameModel(const std::string& newBaseIn, std::string* error) {
+    const std::string oldBase = modelName_;
+    if (oldBase.empty()) {
+        if (error) *error = "model has no internal name to rename";
+        return 0;
+    }
+    // char[16] fields hold up to 15 chars + NUL.
+    std::string newBase = newBaseIn.substr(0, 15);
+    if (iequals(newBase, oldBase))
+        return 0;
+
+    int changed = 0;
+    bool overflow = false;
+
+    // Recursive walk; rewrite the specific name fields in each header chunk.
+    std::vector<W3dChunk*> stack;
+    for (auto& c : chunks_)
+        stack.push_back(&c);
+    while (!stack.empty()) {
+        W3dChunk* c = stack.back();
+        stack.pop_back();
+        auto& d = c->data;
+        switch (c->id) {
+        case W3D_CHUNK_HIERARCHY_HEADER: // Version(4), Name[16]@4
+            if (iequals(readFixed(d, 4, 16), oldBase) &&
+                writeFixed(d, 4, 16, newBase)) ++changed;
+            break;
+        case W3D_CHUNK_HLOD_HEADER: // ...Name[16]@8, HierarchyName[16]@24
+            if (iequals(readFixed(d, 8, 16), oldBase) &&
+                writeFixed(d, 8, 16, newBase)) ++changed;
+            if (iequals(readFixed(d, 24, 16), oldBase) &&
+                writeFixed(d, 24, 16, newBase)) ++changed;
+            break;
+        case W3D_CHUNK_MESH_HEADER3: // ...ContainerName[16]@24
+            if (iequals(readFixed(d, 24, 16), oldBase) &&
+                writeFixed(d, 24, 16, newBase)) ++changed;
+            break;
+        case W3D_CHUNK_ANIMATION_HEADER: // Ver(4),Name[16]@4,HierName[16]@20
+            if (iequals(readFixed(d, 4, 16), oldBase) &&
+                writeFixed(d, 4, 16, newBase)) ++changed;
+            if (iequals(readFixed(d, 20, 16), oldBase) &&
+                writeFixed(d, 20, 16, newBase)) ++changed;
+            break;
+        case W3D_CHUNK_HLOD_SUB_OBJECT: { // BoneIndex(4), Name[32]@4 "base.part"
+            std::string full = readFixed(d, 4, 32);
+            auto dot = full.find('.');
+            std::string prefix = (dot == std::string::npos) ? full
+                                                             : full.substr(0, dot);
+            if (iequals(prefix, oldBase)) {
+                std::string rest =
+                    (dot == std::string::npos) ? std::string() : full.substr(dot);
+                std::string replaced = newBase + rest;
+                if (replaced.size() > 31) { // char[32] -> 31 + NUL
+                    overflow = true;
+                } else if (writeFixed(d, 4, 32, replaced)) {
+                    ++changed;
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        for (auto& ch : c->children)
+            stack.push_back(&ch);
+    }
+
+    if (overflow && error)
+        *error = "new name too long for some sub-object name fields; "
+                 "those were left unchanged";
+    if (changed)
+        rebuild();
+    return changed;
+}
+
+} // namespace w3d
