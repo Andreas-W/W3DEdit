@@ -69,6 +69,10 @@ private:
     QDoubleSpinBox* noiseDispY_ = nullptr;
     QDoubleSpinBox* noiseDispZ_ = nullptr;
     QCheckBox*      noiseNormalized_ = nullptr;
+    QCheckBox*      taperZ_ = nullptr;
+    QDoubleSpinBox* taperStartZ_ = nullptr;
+    QDoubleSpinBox* taperEndZ_ = nullptr;
+    QDoubleSpinBox* taperAmount_ = nullptr;
 
     std::vector<Replacement> schedule_;
     int appliedCount_ = 0;

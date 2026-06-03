@@ -128,6 +128,11 @@ public:
         uint32 seed = 0;
         float  dispX = 0, dispY = 0, dispZ = 0; // displacement amplitude per axis
         bool   normalized = false;              // sample in bbox-normalized space
+        // Taper the noise along Z: factor lerps 1.0 -> amount between startZ and
+        // endZ (clamped outside). In normalized mode startZ/endZ are 0..1 of the
+        // bounding box; in world mode they are world units.
+        bool   taperZ = false;
+        float  taperStartZ = 0, taperEndZ = 0, taperAmount = 0;
     };
     // Apply (idempotent: always recomputed from the pristine original). Displaces
     // every vertex and every pivot/bone origin by a 3D noise field sampled at its

@@ -88,6 +88,25 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     noiseForm->addRow("Displacement Z", noiseDispZ_);
     noiseForm->addRow(QString(), noiseNormalized_);
     filterCol->addLayout(noiseForm);
+
+    // Taper Z: reduce noise based on height (Z).
+    taperZ_ = new QCheckBox("Taper Z", filterBox);
+    filterCol->addWidget(taperZ_);
+    auto* taperForm = new QFormLayout();
+    auto mkTaper = [&](double def) {
+        auto* s = new QDoubleSpinBox(filterBox);
+        s->setRange(-100000.0, 100000.0);
+        s->setDecimals(3);
+        s->setValue(def);
+        return s;
+    };
+    taperStartZ_ = mkTaper(0.0);
+    taperEndZ_ = mkTaper(1.0);
+    taperAmount_ = mkTaper(0.0);
+    taperForm->addRow("Start Z", taperStartZ_);
+    taperForm->addRow("End Z", taperEndZ_);
+    taperForm->addRow("Amount", taperAmount_);
+    filterCol->addLayout(taperForm);
     root->addWidget(filterBox);
 
     // --- bottom buttons ---
@@ -126,6 +145,11 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     connect(noiseDispZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
     connect(noiseSeed_, QOverload<int>::of(&QSpinBox::valueChanged), this,
             &EditMeshTexturesDialog::onNoiseChanged);
+    connect(taperZ_, &QCheckBox::toggled, this,
+            &EditMeshTexturesDialog::onNoiseChanged);
+    connect(taperStartZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(taperEndZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(taperAmount_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
 
     // Reflect any noise already active on the model.
     noiseEnable_->setChecked(model_ && model_->noiseActive());
@@ -261,6 +285,10 @@ void EditMeshTexturesDialog::onNoiseChanged() {
     np.dispY = float(noiseDispY_->value());
     np.dispZ = float(noiseDispZ_->value());
     np.normalized = noiseNormalized_->isChecked();
+    np.taperZ = taperZ_->isChecked();
+    np.taperStartZ = float(taperStartZ_->value());
+    np.taperEndZ = float(taperEndZ_->value());
+    np.taperAmount = float(taperAmount_->value());
     model_->applyNoise(np); // enabled=false => clears
     emit previewChanged();
 }

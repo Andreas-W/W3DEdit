@@ -6,6 +6,9 @@
 #include "TextureLocator.h"
 #include "W3dModel.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -64,7 +67,36 @@ int main(int argc, char** argv) {
         w3d::W3dModel::NoiseParams np;
         np.enabled = true; np.scale = 8.0f; np.seed = 1234;
         np.dispX = np.dispY = np.dispZ = 2.0f; np.normalized = false;
+        // optional taper: --noise <startZ> <endZ> <amount>
+        if (argc >= 6) {
+            np.taperZ = true;
+            np.taperStartZ = std::stof(argv[3]);
+            np.taperEndZ = std::stof(argv[4]);
+            np.taperAmount = std::stof(argv[5]);
+        }
+
+        // Gather clean world vertex positions for displacement measurement.
+        auto worldVerts = [&]() {
+            std::vector<std::array<float,3>> out;
+            for (const auto& mesh : m.meshes()) {
+                auto mw = m.meshWorldMatrix(mesh);
+                for (const auto& v : mesh.vertices)
+                    out.push_back({mw[0]*v.X+mw[4]*v.Y+mw[8]*v.Z+mw[12],
+                                   mw[1]*v.X+mw[5]*v.Y+mw[9]*v.Z+mw[13],
+                                   mw[2]*v.X+mw[6]*v.Y+mw[10]*v.Z+mw[14]});
+            }
+            return out;
+        };
+        auto cleanV = worldVerts();
         m.applyNoise(np);
+        auto noisedV = worldVerts();
+        float maxd = 0;
+        for (size_t i = 0; i < cleanV.size() && i < noisedV.size(); ++i) {
+            float dx=noisedV[i][0]-cleanV[i][0], dy=noisedV[i][1]-cleanV[i][1], dz=noisedV[i][2]-cleanV[i][2];
+            maxd = std::max(maxd, std::sqrt(dx*dx+dy*dy+dz*dz));
+        }
+        std::cout << "max vertex world displacement: " << maxd << "\n";
+        m.clearNoise(); m.applyNoise(np); // restore noised state for byte check below
         std::vector<w3d::W3dChunk> chk;
         // serialize current model by saving to temp-in-memory: reuse saveAs path
         m.saveAs("__noise_tmp.w3d", nullptr);

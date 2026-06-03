@@ -615,6 +615,21 @@ void W3dModel::applyNoise(const NoiseParams& p) {
         ox = p.dispX * valueNoise(c[0], c[1], c[2], p.seed + 0x10);
         oy = p.dispY * valueNoise(c[0], c[1], c[2], p.seed + 0x20);
         oz = p.dispZ * valueNoise(c[0], c[1], c[2], p.seed + 0x30);
+
+        // Taper along Z: scale the whole displacement by a height-based factor.
+        if (p.taperZ) {
+            float tz = p.normalized ? (z - mn[2]) / size[2] : z;
+            // Amount below Start Z, 1.0 above End Z, linear in between.
+            float factor;
+            if (std::abs(p.taperEndZ - p.taperStartZ) < 1e-6f) {
+                factor = (tz >= p.taperStartZ) ? 1.0f : p.taperAmount;
+            } else {
+                float a = (tz - p.taperStartZ) / (p.taperEndZ - p.taperStartZ);
+                a = std::min(1.0f, std::max(0.0f, a));
+                factor = p.taperAmount + a * (1.0f - p.taperAmount);
+            }
+            ox *= factor; oy *= factor; oz *= factor;
+        }
     };
 
     // --- displace pivots/bones (hierarchy-aware), build new world matrices ---

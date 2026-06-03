@@ -47,7 +47,9 @@ rename textures, and saves under a new name.
   every vertex **and** every bone/pivot origin in global space. It previews live
   in the 3D view and is fully reversible (toggle off / Cancel restores the
   original geometry byte-exactly, until the model is saved). Vertex normals are
-  not recomputed.
+  not recomputed. *Taper Z* (Start Z / End Z / Amount) scales the noise by a
+  factor that is **Amount below Start Z** and **1.0 above End Z**, lerping
+  between them — in world units, or 0..1 of the bounding box when Normalize is on.
 - **Save As** to a new `.W3D`. The embedded **internal model name** (which
   Generals uses to identify the model — `HIERARCHY_HEADER.Name`, `HLOD_HEADER`
   Name/HierarchyName, every `MESH_HEADER3.ContainerName`, `HLOD_SUB_OBJECT` name
