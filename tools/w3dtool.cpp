@@ -54,6 +54,34 @@ int main(int argc, char** argv) {
     if (!m.load(argv[1], &err)) { std::cerr << "load: " << err << "\n"; return 1; }
     std::cout << "internal model name: " << m.modelName() << "\n";
 
+    // w3dtool in.w3d --noise  -> apply noise, then clear, verify reversibility
+    if (argc >= 3 && std::string(argv[2]) == "--noise") {
+        // snapshot raw file bytes
+        std::vector<w3d::W3dChunk> before;
+        w3d::readW3DFile(argv[1], before, nullptr);
+        std::vector<w3d::uint8> a0; w3d::serializeChunks(before, a0);
+
+        w3d::W3dModel::NoiseParams np;
+        np.enabled = true; np.scale = 8.0f; np.seed = 1234;
+        np.dispX = np.dispY = np.dispZ = 2.0f; np.normalized = false;
+        m.applyNoise(np);
+        std::vector<w3d::W3dChunk> chk;
+        // serialize current model by saving to temp-in-memory: reuse saveAs path
+        m.saveAs("__noise_tmp.w3d", nullptr);
+        std::vector<w3d::W3dChunk> noised; w3d::readW3DFile("__noise_tmp.w3d", noised, nullptr);
+        std::vector<w3d::uint8> aN; w3d::serializeChunks(noised, aN);
+
+        m.clearNoise();
+        m.saveAs("__noise_tmp.w3d", nullptr);
+        std::vector<w3d::W3dChunk> cleared; w3d::readW3DFile("__noise_tmp.w3d", cleared, nullptr);
+        std::vector<w3d::uint8> aC; w3d::serializeChunks(cleared, aC);
+        std::remove("__noise_tmp.w3d");
+
+        std::cout << "noise changed bytes: " << (aN != a0)
+                  << "  reverts exactly: " << (aC == a0) << "\n";
+        return (aN != a0 && aC == a0) ? 0 : 1;
+    }
+
     // w3dtool in.w3d --suffix <dir> <replaceCur 0|1> [csv]   (csv may be empty)
     if (argc >= 5 && std::string(argv[2]) == "--suffix") {
         std::string csv = (argc >= 6) ? argv[5] : "";

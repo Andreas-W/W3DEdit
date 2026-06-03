@@ -15,6 +15,8 @@ class QComboBox;
 class QLineEdit;
 class QCheckBox;
 class QListWidget;
+class QDoubleSpinBox;
+class QSpinBox;
 
 namespace gui {
 
@@ -28,11 +30,19 @@ public:
     // Number of TEXTURE_NAME chunks changed by Apply (0 if cancelled).
     int appliedCount() const { return appliedCount_; }
 
+signals:
+    // Model geometry changed live (noise preview); refresh the 3D view.
+    void previewChanged();
+
+public slots:
+    void reject() override; // revert live noise preview before closing
+
 private slots:
     void recomputeSchedule();
     void onSavePreset();
     void onLoadPreset();
     void onApply();
+    void onNoiseChanged();
 
 private:
     struct Replacement {
@@ -50,6 +60,15 @@ private:
     QLineEdit*   suffixEdit_ = nullptr;
     QCheckBox*   replaceCurrentSuffix_ = nullptr;
     QListWidget* scheduleList_ = nullptr;
+
+    // Mesh Filters > Noise
+    QCheckBox*      noiseEnable_ = nullptr;
+    QDoubleSpinBox* noiseScale_ = nullptr;
+    QSpinBox*       noiseSeed_ = nullptr;
+    QDoubleSpinBox* noiseDispX_ = nullptr;
+    QDoubleSpinBox* noiseDispY_ = nullptr;
+    QDoubleSpinBox* noiseDispZ_ = nullptr;
+    QCheckBox*      noiseNormalized_ = nullptr;
 
     std::vector<Replacement> schedule_;
     int appliedCount_ = 0;

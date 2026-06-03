@@ -258,15 +258,23 @@ void MainWindow::onEditMeshTextures() {
         return;
     }
     EditMeshTexturesDialog dlg(model_.get(), &locator_, this);
-    if (dlg.exec() == QDialog::Accepted && dlg.appliedCount() > 0) {
-        tree_->populate(model_.get());
-        matList_->populate(model_.get());
-        materials_->refresh();
-        viewport_->setModel(model_.get(), &locator_);
+    // Live noise preview: rebuild the viewport whenever the model geometry changes.
+    connect(&dlg, &EditMeshTexturesDialog::previewChanged, this,
+            [this] { viewport_->setModel(model_.get(), &locator_); });
+    int rc = dlg.exec();
+
+    // Model may have changed (textures and/or noise) either way; refresh views.
+    tree_->populate(model_.get());
+    matList_->populate(model_.get());
+    materials_->refresh();
+    viewport_->setModel(model_.get(), &locator_);
+
+    if (rc == QDialog::Accepted && (dlg.appliedCount() > 0 || model_->noiseActive())) {
         setDirty(true);
         statusBar()->showMessage(
-            QString("Edit Mesh/Textures: replaced textures in %1 chunk(s)")
-                .arg(dlg.appliedCount()));
+            QString("Edit Mesh/Textures applied (textures: %1 chunk(s), noise: %2)")
+                .arg(dlg.appliedCount())
+                .arg(model_->noiseActive() ? "on" : "off"));
     }
 }
 

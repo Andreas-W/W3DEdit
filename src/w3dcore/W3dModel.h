@@ -118,6 +118,23 @@ public:
 
     // Bind-pose model matrix for a mesh, resolved through HLOD->bone->pivot.
     std::array<float, 16> meshWorldMatrix(const Mesh& mesh) const;
+    // Bone/pivot index a mesh is attached to, or -1 if none.
+    int meshBoneIndex(const Mesh& mesh) const;
+
+    // --- Noise filter (procedural displacement) ---------------------------
+    struct NoiseParams {
+        bool   enabled = false;
+        float  scale = 1.0f;   // world: units per noise cell; normalized: cells across bbox
+        uint32 seed = 0;
+        float  dispX = 0, dispY = 0, dispZ = 0; // displacement amplitude per axis
+        bool   normalized = false;              // sample in bbox-normalized space
+    };
+    // Apply (idempotent: always recomputed from the pristine original). Displaces
+    // every vertex and every pivot/bone origin by a 3D noise field sampled at its
+    // world position. Reversible via clearNoise() until/unless saved.
+    void applyNoise(const NoiseParams& p);
+    void clearNoise(); // restore pristine geometry + pivots
+    bool noiseActive() const { return noiseActive_; }
 
 private:
     void rebuild();
@@ -134,6 +151,10 @@ private:
     std::vector<HLodSubObject> subObjects_;
     std::string             hlodHierName_;
     bool                    hasHLod_ = false;
+
+    // Noise reversibility: pristine bytes of touched VERTICES/PIVOTS chunks.
+    std::vector<std::pair<W3dChunk*, std::vector<uint8>>> noiseBackup_;
+    bool                    noiseActive_ = false;
 };
 
 } // namespace w3d

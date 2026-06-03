@@ -42,7 +42,12 @@ rename textures, and saves under a new name.
   listed suffix instead of appending; with the suffix box **empty** it strips the
   current suffix (uses the bare base texture). **Presets** save/load all dialog settings
   to a `.json` in the app settings folder. *Apply* commits, *Cancel* discards.
-  (Mesh Filters section reserved for future use.)
+  *Mesh Filters* → **Noise**: a configurable 3D value-noise field (Scale, Seed,
+  per-axis Displacement X/Y/Z, world-space or bounding-box-normalized) displaces
+  every vertex **and** every bone/pivot origin in global space. It previews live
+  in the 3D view and is fully reversible (toggle off / Cancel restores the
+  original geometry byte-exactly, until the model is saved). Vertex normals are
+  not recomputed.
 - **Save As** to a new `.W3D`. The embedded **internal model name** (which
   Generals uses to identify the model — `HIERARCHY_HEADER.Name`, `HLOD_HEADER`
   Name/HierarchyName, every `MESH_HEADER3.ContainerName`, `HLOD_SUB_OBJECT` name

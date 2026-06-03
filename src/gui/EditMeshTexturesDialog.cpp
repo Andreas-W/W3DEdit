@@ -3,6 +3,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QFileInfo>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -52,10 +55,39 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     replCol->addWidget(scheduleList_, 1);
     root->addWidget(replBox, 1);
 
-    // --- Mesh Filters (reserved) ---
+    // --- Mesh Filters ---
     auto* filterBox = new QGroupBox("Mesh Filters", this);
     auto* filterCol = new QVBoxLayout(filterBox);
-    filterCol->addWidget(new QLabel("(reserved for future use)", filterBox));
+
+    // Noise filter
+    noiseEnable_ = new QCheckBox("Noise", filterBox);
+    filterCol->addWidget(noiseEnable_);
+    auto* noiseForm = new QFormLayout();
+    noiseScale_ = new QDoubleSpinBox(filterBox);
+    noiseScale_->setRange(0.01, 100000.0);
+    noiseScale_->setDecimals(3);
+    noiseScale_->setValue(10.0);
+    noiseSeed_ = new QSpinBox(filterBox);
+    noiseSeed_->setRange(0, 2147483647);
+    auto mkDisp = [&]() {
+        auto* s = new QDoubleSpinBox(filterBox);
+        s->setRange(-100000.0, 100000.0);
+        s->setDecimals(3);
+        s->setValue(0.0);
+        return s;
+    };
+    noiseDispX_ = mkDisp();
+    noiseDispY_ = mkDisp();
+    noiseDispZ_ = mkDisp();
+    noiseNormalized_ =
+        new QCheckBox("Normalize to bounding box", filterBox);
+    noiseForm->addRow("Scale", noiseScale_);
+    noiseForm->addRow("Seed", noiseSeed_);
+    noiseForm->addRow("Displacement X", noiseDispX_);
+    noiseForm->addRow("Displacement Y", noiseDispY_);
+    noiseForm->addRow("Displacement Z", noiseDispZ_);
+    noiseForm->addRow(QString(), noiseNormalized_);
+    filterCol->addLayout(noiseForm);
     root->addWidget(filterBox);
 
     // --- bottom buttons ---
@@ -78,7 +110,25 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
             &EditMeshTexturesDialog::onSavePreset);
     connect(applyBtn, &QPushButton::clicked, this,
             &EditMeshTexturesDialog::onApply);
-    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+    connect(cancelBtn, &QPushButton::clicked, this,
+            &EditMeshTexturesDialog::reject);
+
+    // Noise: live preview on any change.
+    connect(noiseEnable_, &QCheckBox::toggled, this,
+            &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseNormalized_, &QCheckBox::toggled, this,
+            &EditMeshTexturesDialog::onNoiseChanged);
+    auto dblChanged =
+        QOverload<double>::of(&QDoubleSpinBox::valueChanged);
+    connect(noiseScale_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseDispX_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseDispY_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseDispZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseSeed_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            &EditMeshTexturesDialog::onNoiseChanged);
+
+    // Reflect any noise already active on the model.
+    noiseEnable_->setChecked(model_ && model_->noiseActive());
 
     refreshPresetList();
     recomputeSchedule();
@@ -198,6 +248,30 @@ void EditMeshTexturesDialog::onLoadPreset() {
     suffixEdit_->setText(o.value("suffixes").toString());
     replaceCurrentSuffix_->setChecked(o.value("replaceCurrentSuffix").toBool());
     recomputeSchedule();
+}
+
+void EditMeshTexturesDialog::onNoiseChanged() {
+    if (!model_)
+        return;
+    w3d::W3dModel::NoiseParams np;
+    np.enabled = noiseEnable_->isChecked();
+    np.scale = float(noiseScale_->value());
+    np.seed = uint32_t(noiseSeed_->value());
+    np.dispX = float(noiseDispX_->value());
+    np.dispY = float(noiseDispY_->value());
+    np.dispZ = float(noiseDispZ_->value());
+    np.normalized = noiseNormalized_->isChecked();
+    model_->applyNoise(np); // enabled=false => clears
+    emit previewChanged();
+}
+
+void EditMeshTexturesDialog::reject() {
+    // Cancel: drop the live noise preview so the model is left untouched.
+    if (model_ && model_->noiseActive()) {
+        model_->clearNoise();
+        emit previewChanged();
+    }
+    QDialog::reject();
 }
 
 void EditMeshTexturesDialog::onApply() {

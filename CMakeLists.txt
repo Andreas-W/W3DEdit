@@ -25,6 +25,12 @@ target_link_libraries(edit_test PRIVATE w3dcore)
 
 add_executable(w3dtool tools/w3dtool.cpp)
 target_link_libraries(w3dtool PRIVATE w3dcore)
+
+# Noise filter must change geometry then revert byte-exact (reversibility).
+add_test(NAME noise_reversible
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D" --noise)
+add_test(NAME noise_reversible_skin
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AIRNGR_SKN.w3d" --noise)
 add_test(NAME edit_fidelity
          COMMAND edit_test "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D")
 # Skin model: rename must preserve the external skeleton (HLOD HierarchyName).

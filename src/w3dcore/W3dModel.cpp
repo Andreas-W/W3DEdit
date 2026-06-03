@@ -1,5 +1,7 @@
 #include "W3dModel.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace w3d {
@@ -63,6 +65,54 @@ Mat4 makeLocal(const W3dQuaternionStruct& q, const W3dVectorStruct& t) {
     m[8] = 2 * (xz + wy);     m[9] = 2 * (yz - wx);     m[10] = 1 - 2 * (xx + yy);
     m[12] = t.X; m[13] = t.Y; m[14] = t.Z;
     return m;
+}
+
+// Transform a point by a column-major 4x4 (with translation).
+void transformPoint(const Mat4& m, float x, float y, float z,
+                    float& ox, float& oy, float& oz) {
+    ox = m[0] * x + m[4] * y + m[8] * z + m[12];
+    oy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    oz = m[2] * x + m[6] * y + m[10] * z + m[14];
+}
+
+// Inverse of a rigid (rotation+translation, no scale) transform.
+Mat4 rigidInverse(const Mat4& m) {
+    Mat4 r = identity();
+    r[0] = m[0]; r[1] = m[4]; r[2] = m[8];   // transpose rotation
+    r[4] = m[1]; r[5] = m[5]; r[6] = m[9];
+    r[8] = m[2]; r[9] = m[6]; r[10] = m[10];
+    float tx = m[12], ty = m[13], tz = m[14];
+    r[12] = -(r[0] * tx + r[4] * ty + r[8] * tz);
+    r[13] = -(r[1] * tx + r[5] * ty + r[9] * tz);
+    r[14] = -(r[2] * tx + r[6] * ty + r[10] * tz);
+    return r;
+}
+
+// --- 3D value noise -------------------------------------------------------
+inline uint32 hashU(uint32 x) {
+    x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+    return x;
+}
+inline float hash3(int ix, int iy, int iz, uint32 seed) {
+    uint32 h = hashU(uint32(ix) * 0x9e3779b1U ^ hashU(uint32(iy) * 0x85ebca77U ^
+               hashU(uint32(iz) * 0xc2b2ae3dU ^ seed)));
+    return float(h & 0xffffffU) / float(0x1000000U); // [0,1)
+}
+inline float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+// Value noise in [-1,1].
+float valueNoise(float x, float y, float z, uint32 seed) {
+    int ix = int(std::floor(x)), iy = int(std::floor(y)), iz = int(std::floor(z));
+    float fx = x - ix, fy = y - iy, fz = z - iz;
+    float u = fade(fx), v = fade(fy), w = fade(fz);
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    float c000 = hash3(ix, iy, iz, seed),       c100 = hash3(ix+1, iy, iz, seed);
+    float c010 = hash3(ix, iy+1, iz, seed),     c110 = hash3(ix+1, iy+1, iz, seed);
+    float c001 = hash3(ix, iy, iz+1, seed),     c101 = hash3(ix+1, iy, iz+1, seed);
+    float c011 = hash3(ix, iy+1, iz+1, seed),   c111 = hash3(ix+1, iy+1, iz+1, seed);
+    float x00 = lerp(c000, c100, u), x10 = lerp(c010, c110, u);
+    float x01 = lerp(c001, c101, u), x11 = lerp(c011, c111, u);
+    float y0 = lerp(x00, x10, v), y1 = lerp(x01, x11, v);
+    return lerp(y0, y1, w) * 2.0f - 1.0f;
 }
 
 } // namespace
@@ -270,17 +320,24 @@ void W3dModel::computeBindPose() {
     }
 }
 
-std::array<float, 16> W3dModel::meshWorldMatrix(const Mesh& mesh) const {
+int W3dModel::meshBoneIndex(const Mesh& mesh) const {
     std::string full = mesh.containerName.empty()
                            ? mesh.name
                            : mesh.containerName + "." + mesh.name;
     for (const auto& so : subObjects_) {
         if (so.name == full || so.name == mesh.name) {
             if (so.boneIndex < hierarchy_.pivots.size())
-                return hierarchy_.pivots[so.boneIndex].worldMatrix;
+                return int(so.boneIndex);
             break;
         }
     }
+    return -1;
+}
+
+std::array<float, 16> W3dModel::meshWorldMatrix(const Mesh& mesh) const {
+    int b = meshBoneIndex(mesh);
+    if (b >= 0)
+        return hierarchy_.pivots[b].worldMatrix;
     return identity();
 }
 
@@ -482,6 +539,149 @@ int W3dModel::renameModel(const std::string& newBaseIn, std::string* error) {
     if (changed)
         rebuild();
     return changed;
+}
+
+namespace {
+// Locate the PIVOTS (0x102) leaf inside the HIERARCHY chunk.
+W3dChunk* findPivotsChunk(std::vector<W3dChunk>& chunks) {
+    for (auto& top : chunks)
+        if (top.id == W3D_CHUNK_HIERARCHY)
+            if (W3dChunk* p = top.findChild(W3D_CHUNK_PIVOTS))
+                return p;
+    return nullptr;
+}
+} // namespace
+
+void W3dModel::clearNoise() {
+    if (noiseBackup_.empty())
+        return;
+    for (auto& b : noiseBackup_)
+        b.first->data = b.second; // restore pristine bytes
+    noiseBackup_.clear();
+    noiseActive_ = false;
+    rebuild();
+}
+
+void W3dModel::applyNoise(const NoiseParams& p) {
+    if (!p.enabled) {
+        clearNoise();
+        return;
+    }
+    // Capture pristine bytes once (PIVOTS + every mesh's VERTICES leaf).
+    if (noiseBackup_.empty()) {
+        if (W3dChunk* pv = findPivotsChunk(chunks_))
+            noiseBackup_.emplace_back(pv, pv->data);
+        for (auto& top : chunks_)
+            if (top.id == W3D_CHUNK_MESH)
+                if (W3dChunk* v = top.findChild(W3D_CHUNK_VERTICES))
+                    noiseBackup_.emplace_back(v, v->data);
+    }
+    // Restore pristine, then recompute typed views so we work from clean data.
+    for (auto& b : noiseBackup_)
+        b.first->data = b.second;
+    rebuild();
+
+    // Clean per-bone world matrices (bind pose) before we displace anything.
+    std::vector<Mat4> cleanW;
+    cleanW.reserve(hierarchy_.pivots.size());
+    for (const auto& pivot : hierarchy_.pivots)
+        cleanW.push_back(pivot.worldMatrix);
+
+    // Model bounding box in world space (over all mesh vertices).
+    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (const auto& mesh : meshes_) {
+        int b = meshBoneIndex(mesh);
+        Mat4 mw = (b >= 0 && b < int(cleanW.size())) ? cleanW[b] : identity();
+        for (const auto& v : mesh.vertices) {
+            float wx, wy, wz; transformPoint(mw, v.X, v.Y, v.Z, wx, wy, wz);
+            float w[3] = {wx, wy, wz};
+            for (int k = 0; k < 3; ++k) { mn[k] = std::min(mn[k], w[k]); mx[k] = std::max(mx[k], w[k]); }
+        }
+    }
+    float size[3];
+    for (int k = 0; k < 3; ++k) size[k] = (mx[k] > mn[k]) ? (mx[k] - mn[k]) : 1.0f;
+    float scale = (p.scale != 0.0f) ? p.scale : 1.0f;
+
+    // Noise offset sampled at a world point (independent per axis).
+    auto noiseAt = [&](float x, float y, float z, float& ox, float& oy, float& oz) {
+        float c[3];
+        if (p.normalized) {
+            c[0] = (x - mn[0]) / size[0] * scale;
+            c[1] = (y - mn[1]) / size[1] * scale;
+            c[2] = (z - mn[2]) / size[2] * scale;
+        } else {
+            c[0] = x / scale; c[1] = y / scale; c[2] = z / scale;
+        }
+        ox = p.dispX * valueNoise(c[0], c[1], c[2], p.seed + 0x10);
+        oy = p.dispY * valueNoise(c[0], c[1], c[2], p.seed + 0x20);
+        oz = p.dispZ * valueNoise(c[0], c[1], c[2], p.seed + 0x30);
+    };
+
+    // --- displace pivots/bones (hierarchy-aware), build new world matrices ---
+    std::vector<Mat4> newW(cleanW.size());
+    std::vector<W3dVectorStruct> newTrans(cleanW.size());
+    for (size_t i = 0; i < cleanW.size(); ++i) {
+        float ox = cleanW[i][12], oy = cleanW[i][13], oz = cleanW[i][14];
+        float dx, dy, dz; noiseAt(ox, oy, oz, dx, dy, dz);
+        float nox = ox + dx, noy = oy + dy, noz = oz + dz; // desired new world origin
+        const auto& piv = hierarchy_.pivots[i];
+        Mat4 local;
+        if (piv.parentIdx == 0xffffffffu || piv.parentIdx >= i) {
+            newTrans[i] = {nox, noy, noz}; // root: world origin == local translation
+        } else {
+            const Mat4& pw = newW[piv.parentIdx];
+            float ddx = nox - pw[12], ddy = noy - pw[13], ddz = noz - pw[14];
+            // parent rotation inverse (transpose) * delta
+            newTrans[i].X = pw[0] * ddx + pw[1] * ddy + pw[2] * ddz;
+            newTrans[i].Y = pw[4] * ddx + pw[5] * ddy + pw[6] * ddz;
+            newTrans[i].Z = pw[8] * ddx + pw[9] * ddy + pw[10] * ddz;
+        }
+        local = makeLocal(piv.rotation, newTrans[i]);
+        if (piv.parentIdx == 0xffffffffu || piv.parentIdx >= i)
+            newW[i] = local;
+        else
+            newW[i] = multiply(newW[piv.parentIdx], local);
+    }
+
+    // Write new pivot translations into the PIVOTS chunk.
+    if (!newTrans.empty()) {
+        if (W3dChunk* pv = findPivotsChunk(chunks_)) {
+            size_t n = std::min<size_t>(newTrans.size(),
+                                        pv->data.size() / sizeof(W3dPivotStruct));
+            auto* arr = reinterpret_cast<W3dPivotStruct*>(pv->data.data());
+            for (size_t i = 0; i < n; ++i)
+                arr[i].Translation = newTrans[i];
+        }
+    }
+
+    // --- displace geometry: land each vertex at worldPos + noise(worldPos) ---
+    size_t meshIdx = 0;
+    for (auto& top : chunks_) {
+        if (top.id != W3D_CHUNK_MESH)
+            continue;
+        if (meshIdx >= meshes_.size()) break;
+        const Mesh& mesh = meshes_[meshIdx++];
+        W3dChunk* vchunk = top.findChild(W3D_CHUNK_VERTICES);
+        if (!vchunk) continue;
+        int b = meshBoneIndex(mesh);
+        Mat4 origMW = (b >= 0 && b < int(cleanW.size())) ? cleanW[b] : identity();
+        Mat4 newMWInv = rigidInverse((b >= 0 && b < int(newW.size())) ? newW[b]
+                                                                      : identity());
+        size_t count = std::min(mesh.vertices.size(),
+                                vchunk->data.size() / sizeof(W3dVectorStruct));
+        auto* verts = reinterpret_cast<W3dVectorStruct*>(vchunk->data.data());
+        for (size_t i = 0; i < count; ++i) {
+            const auto& v = mesh.vertices[i];
+            float wx, wy, wz; transformPoint(origMW, v.X, v.Y, v.Z, wx, wy, wz);
+            float dx, dy, dz; noiseAt(wx, wy, wz, dx, dy, dz);
+            float nx, ny, nz;
+            transformPoint(newMWInv, wx + dx, wy + dy, wz + dz, nx, ny, nz);
+            verts[i] = {nx, ny, nz};
+        }
+    }
+
+    noiseActive_ = true;
+    rebuild();
 }
 
 } // namespace w3d
