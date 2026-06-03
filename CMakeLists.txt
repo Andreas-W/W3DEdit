@@ -44,6 +44,7 @@ if(W3DEDIT_BUILD_GUI)
             src/gui/SubobjectTree.cpp
             src/gui/MaterialPanel.cpp
             src/gui/MaterialListWidget.cpp
+            src/gui/EditMeshTexturesDialog.cpp
             src/gui/OptionsDialog.cpp
             src/gui/TextureDecoder.cpp
         )

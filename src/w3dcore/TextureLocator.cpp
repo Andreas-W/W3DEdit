@@ -57,21 +57,38 @@ std::string findInDir(const fs::path& dir, const std::string& file) {
 
 } // namespace
 
+namespace {
+std::vector<fs::path> buildDirs(const std::string& modelDir,
+                                const std::vector<std::string>& folders) {
+    std::vector<fs::path> dirs;
+    if (!modelDir.empty())
+        dirs.emplace_back(modelDir);
+    for (const auto& f : folders)
+        dirs.emplace_back(f);
+    return dirs;
+}
+} // namespace
+
 std::string TextureLocator::resolve(const std::string& textureName) const {
     if (textureName.empty())
         return {};
-    std::vector<fs::path> dirs;
-    if (!modelDir_.empty())
-        dirs.emplace_back(modelDir_);
-    for (const auto& f : folders_)
-        dirs.emplace_back(f);
-
-    for (const auto& dir : dirs)
+    for (const auto& dir : buildDirs(modelDir_, folders_))
         for (const auto& cand : candidates(textureName)) {
             std::string hit = findInDir(dir, cand);
             if (!hit.empty())
                 return hit;
         }
+    return {};
+}
+
+std::string TextureLocator::resolveExact(const std::string& fileName) const {
+    if (fileName.empty())
+        return {};
+    for (const auto& dir : buildDirs(modelDir_, folders_)) {
+        std::string hit = findInDir(dir, fileName);
+        if (!hit.empty())
+            return hit;
+    }
     return {};
 }
 

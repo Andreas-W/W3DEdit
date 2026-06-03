@@ -3,9 +3,41 @@
 //   w3dtool in.w3d out.w3d            # no-edit save (should be byte-identical)
 //   w3dtool in.w3d out.w3d NEWNAME    # rename internal model name, then save
 //   w3dtool in.w3d out.w3d - OLD NEW  # rename a texture (NEWNAME='-' skips)
+#include "TextureLocator.h"
 #include "W3dModel.h"
+#include <algorithm>
 #include <iostream>
 #include <string>
+#include <vector>
+
+// Mirror of EditMeshTexturesDialog's suffix algorithm, for FS verification:
+//   w3dtool in.w3d --suffix <searchDir> "<csv>" <replaceCur 0|1>
+static int suffixDryRun(w3d::W3dModel& m, const std::string& dir,
+                        const std::string& csv, bool replaceCur) {
+    w3d::TextureLocator loc;
+    loc.setSearchFolders({dir});
+    auto lower = [](std::string s){ for(auto&c:s)c=(char)::tolower((unsigned char)c); return s; };
+    std::vector<std::string> sfx; std::string cur;
+    for (char c : csv + ",") { if (c==',') { // split+trim
+            size_t a=cur.find_first_not_of(" \t"), b=cur.find_last_not_of(" \t");
+            if (a!=std::string::npos) sfx.push_back(cur.substr(a,b-a+1));
+            cur.clear(); } else cur+=c; }
+    auto listed=[&](const std::string& t){ for(auto&s:sfx) if(lower(s)==lower(t)) return true; return false; };
+    int n=0;
+    for (const auto& name : m.allTextureNames()) {
+        std::string stem = name; auto dot=stem.find_last_of('.'); if(dot!=std::string::npos) stem=stem.substr(0,dot);
+        for (const auto& s : sfx) {
+            std::string root=stem;
+            if (replaceCur) { auto us=stem.find_last_of('_'); if(us!=std::string::npos && us>0 && listed(stem.substr(us+1))) root=stem.substr(0,us); }
+            std::string cand=root+"_"+s;
+            if (lower(cand)==lower(stem)) continue;
+            std::string hit=loc.resolveExact(cand+".dds"); if(hit.empty()) hit=loc.resolveExact(cand+".tga");
+            if(!hit.empty()){ std::cout<<"  "<<name<<" -> "<<hit.substr(hit.find_last_of("/\\")+1)<<"\n"; ++n; break; }
+        }
+    }
+    std::cout<<n<<" replacement(s) found\n";
+    return n;
+}
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -16,6 +48,10 @@ int main(int argc, char** argv) {
     std::string err;
     if (!m.load(argv[1], &err)) { std::cerr << "load: " << err << "\n"; return 1; }
     std::cout << "internal model name: " << m.modelName() << "\n";
+
+    if (argc >= 6 && std::string(argv[2]) == "--suffix")
+        return suffixDryRun(m, argv[3], argv[4], std::string(argv[5]) != "0") >= 0
+                   ? 0 : 1;
 
     // w3dtool in.w3d --info  -> dump per-mesh texture/pass usage + material list
     if (argc >= 3 && std::string(argv[2]) == "--info") {

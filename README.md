@@ -35,6 +35,13 @@ rename textures, and saves under a new name.
   skin rewrites its own name (HLOD/container/sub-object) but **preserves the
   HLOD `HierarchyName`** so the link to the external `_SKL` skeleton is not
   broken. (Posed display of a skin requires its skeleton — not rendered yet.)
+- **Tools → Edit Mesh/Textures**: a dialog to batch-swap textures to suffixed
+  variants. Enter suffixes (e.g. `d, d1, e`); for each used texture it looks for
+  `name_<suffix>.dds` (else `.tga`, case-insensitive) in the texture search
+  folders and lists the matches. *Replace current suffix* swaps an existing
+  listed suffix instead of appending. **Presets** save/load all dialog settings
+  to a `.json` in the app settings folder. *Apply* commits, *Cancel* discards.
+  (Mesh Filters section reserved for future use.)
 - **Save As** to a new `.W3D`. The embedded **internal model name** (which
   Generals uses to identify the model — `HIERARCHY_HEADER.Name`, `HLOD_HEADER`
   Name/HierarchyName, every `MESH_HEADER3.ContainerName`, `HLOD_SUB_OBJECT` name

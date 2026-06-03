@@ -21,6 +21,10 @@ public:
     // Returns the full path to a matching file, or "" if none found.
     std::string resolve(const std::string& textureName) const;
 
+    // Resolve an exact filename (no extension guessing), case-insensitive,
+    // across the model dir + configured folders. "" if not found.
+    std::string resolveExact(const std::string& fileName) const;
+
 private:
     std::string modelDir_;
     std::vector<std::string> folders_;

@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "EditMeshTexturesDialog.h"
 #include "MaterialListWidget.h"
 #include "MaterialPanel.h"
 #include "OptionsDialog.h"
@@ -49,6 +50,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     fileMenu->addAction("&Options…", this, &MainWindow::onOptions);
     fileMenu->addSeparator();
     fileMenu->addAction("E&xit", this, &QWidget::close);
+
+    auto* toolsMenu = menuBar()->addMenu("&Tools");
+    toolsMenu->addAction("Edit Mesh/Textures…", this,
+                         &MainWindow::onEditMeshTextures);
 
     connect(tree_, &SubobjectTree::meshSelected, materials_,
             &MaterialPanel::showMesh);
@@ -244,6 +249,24 @@ void MainWindow::onOptions() {
         applyTextureFolders();
         materials_->refresh();
         viewport_->reloadTextures();
+    }
+}
+
+void MainWindow::onEditMeshTextures() {
+    if (!model_) {
+        QMessageBox::information(this, "Edit Mesh/Textures", "No model loaded.");
+        return;
+    }
+    EditMeshTexturesDialog dlg(model_.get(), &locator_, this);
+    if (dlg.exec() == QDialog::Accepted && dlg.appliedCount() > 0) {
+        tree_->populate(model_.get());
+        matList_->populate(model_.get());
+        materials_->refresh();
+        viewport_->setModel(model_.get(), &locator_);
+        setDirty(true);
+        statusBar()->showMessage(
+            QString("Edit Mesh/Textures: replaced textures in %1 chunk(s)")
+                .arg(dlg.appliedCount()));
     }
 }
 
