@@ -17,6 +17,7 @@ class QCheckBox;
 class QListWidget;
 class QDoubleSpinBox;
 class QSpinBox;
+class QGroupBox;
 
 namespace gui {
 
@@ -62,7 +63,7 @@ private:
     QListWidget* scheduleList_ = nullptr;
 
     // Mesh Filters > Noise
-    QCheckBox*      noiseEnable_ = nullptr;
+    QGroupBox*      noiseGroup_ = nullptr; // checkable: enables the noise filter
     QDoubleSpinBox* noiseScale_ = nullptr;
     QSpinBox*       noiseSeed_ = nullptr;
     QDoubleSpinBox* noiseDispX_ = nullptr;

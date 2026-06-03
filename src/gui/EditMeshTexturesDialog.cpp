@@ -59,54 +59,62 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     auto* filterBox = new QGroupBox("Mesh Filters", this);
     auto* filterCol = new QVBoxLayout(filterBox);
 
-    // Noise filter
-    noiseEnable_ = new QCheckBox("Noise", filterBox);
-    filterCol->addWidget(noiseEnable_);
-    auto* noiseForm = new QFormLayout();
-    noiseScale_ = new QDoubleSpinBox(filterBox);
-    noiseScale_->setRange(0.01, 100000.0);
-    noiseScale_->setDecimals(3);
-    noiseScale_->setValue(10.0);
-    noiseSeed_ = new QSpinBox(filterBox);
-    noiseSeed_->setRange(0, 2147483647);
-    auto mkDisp = [&]() {
-        auto* s = new QDoubleSpinBox(filterBox);
-        s->setRange(-100000.0, 100000.0);
-        s->setDecimals(3);
-        s->setValue(0.0);
-        return s;
-    };
-    noiseDispX_ = mkDisp();
-    noiseDispY_ = mkDisp();
-    noiseDispZ_ = mkDisp();
-    noiseNormalized_ =
-        new QCheckBox("Normalize to bounding box", filterBox);
-    noiseForm->addRow("Scale", noiseScale_);
-    noiseForm->addRow("Seed", noiseSeed_);
-    noiseForm->addRow("Displacement X", noiseDispX_);
-    noiseForm->addRow("Displacement Y", noiseDispY_);
-    noiseForm->addRow("Displacement Z", noiseDispZ_);
-    noiseForm->addRow(QString(), noiseNormalized_);
-    filterCol->addLayout(noiseForm);
+    // Noise filter: a checkable group (title checkbox enables it).
+    noiseGroup_ = new QGroupBox("Noise", filterBox);
+    noiseGroup_->setCheckable(true);
+    noiseGroup_->setChecked(false);
+    auto* nv = new QVBoxLayout(noiseGroup_);
+    nv->setContentsMargins(8, 4, 8, 4);
+    nv->setSpacing(4);
 
-    // Taper Z: reduce noise based on height (Z).
-    taperZ_ = new QCheckBox("Taper Z", filterBox);
-    filterCol->addWidget(taperZ_);
-    auto* taperForm = new QFormLayout();
-    auto mkTaper = [&](double def) {
-        auto* s = new QDoubleSpinBox(filterBox);
-        s->setRange(-100000.0, 100000.0);
-        s->setDecimals(3);
-        s->setValue(def);
+    auto mkSpin = [&](double mn, double mx, double def) {
+        auto* s = new QDoubleSpinBox(noiseGroup_);
+        s->setRange(mn, mx); s->setDecimals(3); s->setValue(def);
+        s->setMaximumWidth(80);
         return s;
     };
-    taperStartZ_ = mkTaper(0.0);
-    taperEndZ_ = mkTaper(1.0);
-    taperAmount_ = mkTaper(0.0);
-    taperForm->addRow("Start Z", taperStartZ_);
-    taperForm->addRow("End Z", taperEndZ_);
-    taperForm->addRow("Amount", taperAmount_);
-    filterCol->addLayout(taperForm);
+
+    // Row: Scale + Seed
+    noiseScale_ = mkSpin(0.01, 100000.0, 10.0);
+    noiseSeed_ = new QSpinBox(noiseGroup_);
+    noiseSeed_->setRange(0, 2147483647);
+    noiseSeed_->setMaximumWidth(90);
+    auto* r1 = new QHBoxLayout();
+    r1->addWidget(new QLabel("Scale", noiseGroup_)); r1->addWidget(noiseScale_);
+    r1->addSpacing(8);
+    r1->addWidget(new QLabel("Seed", noiseGroup_));  r1->addWidget(noiseSeed_);
+    r1->addStretch();
+    nv->addLayout(r1);
+
+    // Row: Displacement X Y Z
+    noiseDispX_ = mkSpin(-100000.0, 100000.0, 0.0);
+    noiseDispY_ = mkSpin(-100000.0, 100000.0, 0.0);
+    noiseDispZ_ = mkSpin(-100000.0, 100000.0, 0.0);
+    auto* r2 = new QHBoxLayout();
+    r2->addWidget(new QLabel("Displace", noiseGroup_));
+    r2->addWidget(new QLabel("X", noiseGroup_)); r2->addWidget(noiseDispX_);
+    r2->addWidget(new QLabel("Y", noiseGroup_)); r2->addWidget(noiseDispY_);
+    r2->addWidget(new QLabel("Z", noiseGroup_)); r2->addWidget(noiseDispZ_);
+    r2->addStretch();
+    nv->addLayout(r2);
+
+    noiseNormalized_ = new QCheckBox("Normalize to bounding box", noiseGroup_);
+    nv->addWidget(noiseNormalized_);
+
+    // Row: Taper Z + Start/End/Amount
+    taperZ_ = new QCheckBox("Taper Z", noiseGroup_);
+    nv->addWidget(taperZ_);
+    taperStartZ_ = mkSpin(-100000.0, 100000.0, 0.0);
+    taperEndZ_ = mkSpin(-100000.0, 100000.0, 1.0);
+    taperAmount_ = mkSpin(-100000.0, 100000.0, 0.0);
+    auto* r3 = new QHBoxLayout();
+    r3->addWidget(new QLabel("Start", noiseGroup_));  r3->addWidget(taperStartZ_);
+    r3->addWidget(new QLabel("End", noiseGroup_));    r3->addWidget(taperEndZ_);
+    r3->addWidget(new QLabel("Amount", noiseGroup_)); r3->addWidget(taperAmount_);
+    r3->addStretch();
+    nv->addLayout(r3);
+
+    filterCol->addWidget(noiseGroup_);
     root->addWidget(filterBox);
 
     // --- bottom buttons ---
@@ -133,7 +141,7 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
             &EditMeshTexturesDialog::reject);
 
     // Noise: live preview on any change.
-    connect(noiseEnable_, &QCheckBox::toggled, this,
+    connect(noiseGroup_, &QGroupBox::toggled, this,
             &EditMeshTexturesDialog::onNoiseChanged);
     connect(noiseNormalized_, &QCheckBox::toggled, this,
             &EditMeshTexturesDialog::onNoiseChanged);
@@ -152,7 +160,7 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     connect(taperAmount_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
 
     // Reflect any noise already active on the model.
-    noiseEnable_->setChecked(model_ && model_->noiseActive());
+    noiseGroup_->setChecked(model_ && model_->noiseActive());
 
     refreshPresetList();
     recomputeSchedule();
@@ -278,7 +286,7 @@ void EditMeshTexturesDialog::onNoiseChanged() {
     if (!model_)
         return;
     w3d::W3dModel::NoiseParams np;
-    np.enabled = noiseEnable_->isChecked();
+    np.enabled = noiseGroup_->isChecked();
     np.scale = float(noiseScale_->value());
     np.seed = uint32_t(noiseSeed_->value());
     np.dispX = float(noiseDispX_->value());
