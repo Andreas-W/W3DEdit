@@ -112,9 +112,9 @@ void EditMeshTexturesDialog::recomputeSchedule() {
         if (!t.isEmpty())
             suffixes << t;
     }
-    if (suffixes.isEmpty())
-        return;
     const bool replace = replaceCurrentSuffix_->isChecked();
+    if (suffixes.isEmpty() && !replace)
+        return; // nothing to do
 
     auto listed = [&](const QString& tok) {
         for (const QString& s : suffixes)
@@ -127,14 +127,27 @@ void EditMeshTexturesDialog::recomputeSchedule() {
         QString name = QString::fromStdString(nameStd);
         QString stem = QFileInfo(name).completeBaseName(); // strips extension
 
-        for (const QString& s : suffixes) {
-            QString rootStem = stem;
-            if (replace) {
-                int us = stem.lastIndexOf('_');
-                if (us > 0 && listed(stem.mid(us + 1)))
-                    rootStem = stem.left(us);
+        // Ordered candidate stems to look for on disk.
+        std::vector<QString> candidates;
+        if (suffixes.isEmpty()) {
+            // Empty list + replace => strip the current suffix (any trailing
+            // "_token") and use the bare base.
+            int us = stem.lastIndexOf('_');
+            if (us > 0)
+                candidates.push_back(stem.left(us));
+        } else {
+            for (const QString& s : suffixes) {
+                QString rootStem = stem;
+                if (replace) {
+                    int us = stem.lastIndexOf('_');
+                    if (us > 0 && listed(stem.mid(us + 1)))
+                        rootStem = stem.left(us);
+                }
+                candidates.push_back(rootStem + "_" + s);
             }
-            QString candStem = rootStem + "_" + s;
+        }
+
+        for (const QString& candStem : candidates) {
             if (candStem.compare(stem, Qt::CaseInsensitive) == 0)
                 continue; // already this variant
 
@@ -150,7 +163,7 @@ void EditMeshTexturesDialog::recomputeSchedule() {
                 QFileInfo(QString::fromStdString(hit)).fileName();
             schedule_.push_back({name, newName});
             scheduleList_->addItem(name + "   →   " + newName);
-            break; // first matching suffix wins
+            break; // first matching candidate wins
         }
     }
 

@@ -26,10 +26,15 @@ static int suffixDryRun(w3d::W3dModel& m, const std::string& dir,
     int n=0;
     for (const auto& name : m.allTextureNames()) {
         std::string stem = name; auto dot=stem.find_last_of('.'); if(dot!=std::string::npos) stem=stem.substr(0,dot);
-        for (const auto& s : sfx) {
+        std::vector<std::string> cands;
+        if (sfx.empty()) { // empty list + replaceCur => strip current suffix
+            if (replaceCur) { auto us=stem.find_last_of('_'); if(us!=std::string::npos && us>0) cands.push_back(stem.substr(0,us)); }
+        } else for (const auto& s : sfx) {
             std::string root=stem;
             if (replaceCur) { auto us=stem.find_last_of('_'); if(us!=std::string::npos && us>0 && listed(stem.substr(us+1))) root=stem.substr(0,us); }
-            std::string cand=root+"_"+s;
+            cands.push_back(root+"_"+s);
+        }
+        for (const auto& cand : cands) {
             if (lower(cand)==lower(stem)) continue;
             std::string hit=loc.resolveExact(cand+".dds"); if(hit.empty()) hit=loc.resolveExact(cand+".tga");
             if(!hit.empty()){ std::cout<<"  "<<name<<" -> "<<hit.substr(hit.find_last_of("/\\")+1)<<"\n"; ++n; break; }
@@ -49,9 +54,12 @@ int main(int argc, char** argv) {
     if (!m.load(argv[1], &err)) { std::cerr << "load: " << err << "\n"; return 1; }
     std::cout << "internal model name: " << m.modelName() << "\n";
 
-    if (argc >= 6 && std::string(argv[2]) == "--suffix")
-        return suffixDryRun(m, argv[3], argv[4], std::string(argv[5]) != "0") >= 0
-                   ? 0 : 1;
+    // w3dtool in.w3d --suffix <dir> <replaceCur 0|1> [csv]   (csv may be empty)
+    if (argc >= 5 && std::string(argv[2]) == "--suffix") {
+        std::string csv = (argc >= 6) ? argv[5] : "";
+        suffixDryRun(m, argv[3], csv, std::string(argv[4]) != "0");
+        return 0;
+    }
 
     // w3dtool in.w3d --info  -> dump per-mesh texture/pass usage + material list
     if (argc >= 3 && std::string(argv[2]) == "--info") {

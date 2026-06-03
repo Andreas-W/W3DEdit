@@ -39,7 +39,8 @@ rename textures, and saves under a new name.
   variants. Enter suffixes (e.g. `d, d1, e`); for each used texture it looks for
   `name_<suffix>.dds` (else `.tga`, case-insensitive) in the texture search
   folders and lists the matches. *Replace current suffix* swaps an existing
-  listed suffix instead of appending. **Presets** save/load all dialog settings
+  listed suffix instead of appending; with the suffix box **empty** it strips the
+  current suffix (uses the bare base texture). **Presets** save/load all dialog settings
   to a `.json` in the app settings folder. *Apply* commits, *Cancel* discards.
   (Mesh Filters section reserved for future use.)
 - **Save As** to a new `.W3D`. The embedded **internal model name** (which
