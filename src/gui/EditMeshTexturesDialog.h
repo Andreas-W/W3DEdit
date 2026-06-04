@@ -55,6 +55,14 @@ private:
     void refreshPresetList();
     void applyTexPreview();  // live-apply scheduled texture renames to the model
     void revertTexPreview(); // undo a live texture-rename preview
+    // Read filter parameters from the GUI widgets.
+    w3d::W3dModel::NoiseParams  guiNoise() const;
+    w3d::W3dModel::SquishParams guiSquish() const;
+    // Populate the GUI widgets from filter parameters. Takes copies on purpose:
+    // setting widget values fires onFilterChanged, which rewrites the model's
+    // lastNoise_/lastSquish_ — a by-reference arg would alias and get clobbered.
+    void setFilterGui(w3d::W3dModel::NoiseParams n,
+                      w3d::W3dModel::SquishParams s);
     static QString presetDir();
 
     w3d::W3dModel*             model_;

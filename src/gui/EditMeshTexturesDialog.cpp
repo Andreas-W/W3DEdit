@@ -207,26 +207,8 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
             &EditMeshTexturesDialog::onFilterChanged);
 
     // Reflect any filters already active on the model.
-    if (model_ && model_->filtersActive()) {
-        const auto& n = model_->lastNoise();
-        noiseScale_->setValue(n.scale);
-        noiseSeed_->setValue(int(n.seed));
-        noiseDispX_->setValue(n.dispX);
-        noiseDispY_->setValue(n.dispY);
-        noiseDispZ_->setValue(n.dispZ);
-        noiseNormalized_->setChecked(n.normalized);
-        taperZ_->setChecked(n.taperZ);
-        taperStartZ_->setValue(n.taperStartZ);
-        taperEndZ_->setValue(n.taperEndZ);
-        taperAmount_->setValue(n.taperAmount);
-        noiseGroup_->setChecked(n.enabled);
-
-        const auto& s = model_->lastSquish();
-        squishXY_->setValue(s.xyAmount);
-        squishZ_->setValue(s.zAmount);
-        squishCurve_->setCurrentIndex(int(s.curve));
-        squishGroup_->setChecked(s.enabled);
-    }
+    if (model_ && model_->filtersActive())
+        setFilterGui(model_->lastNoise(), model_->lastSquish());
 
     refreshPresetList();
     recomputeSchedule();
@@ -338,6 +320,30 @@ void EditMeshTexturesDialog::onSavePreset() {
     QJsonObject o;
     o["suffixes"] = suffixEdit_->text();
     o["replaceCurrentSuffix"] = replaceCurrentSuffix_->isChecked();
+
+    const auto n = guiNoise();
+    QJsonObject jn;
+    jn["enabled"] = n.enabled;
+    jn["scale"] = n.scale;
+    jn["seed"] = double(n.seed);
+    jn["dispX"] = n.dispX;
+    jn["dispY"] = n.dispY;
+    jn["dispZ"] = n.dispZ;
+    jn["normalized"] = n.normalized;
+    jn["taperZ"] = n.taperZ;
+    jn["taperStartZ"] = n.taperStartZ;
+    jn["taperEndZ"] = n.taperEndZ;
+    jn["taperAmount"] = n.taperAmount;
+    o["noise"] = jn;
+
+    const auto s = guiSquish();
+    QJsonObject js;
+    js["enabled"] = s.enabled;
+    js["xyAmount"] = s.xyAmount;
+    js["zAmount"] = s.zAmount;
+    js["curve"] = int(s.curve);
+    o["squish"] = js;
+
     QFile f(presetDir() + "/" + name.trimmed() + ".json");
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         f.write(QJsonDocument(o).toJson());
@@ -355,12 +361,39 @@ void EditMeshTexturesDialog::onLoadPreset() {
     QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
     suffixEdit_->setText(o.value("suffixes").toString());
     replaceCurrentSuffix_->setChecked(o.value("replaceCurrentSuffix").toBool());
+
+    // Filters: fall back to current GUI values for any missing key (older
+    // presets) so a partial file doesn't wipe the user's settings.
+    w3d::W3dModel::NoiseParams n = guiNoise();
+    if (o.contains("noise")) {
+        QJsonObject jn = o.value("noise").toObject();
+        n.enabled = jn.value("enabled").toBool(n.enabled);
+        n.scale = float(jn.value("scale").toDouble(n.scale));
+        n.seed = uint32_t(jn.value("seed").toDouble(n.seed));
+        n.dispX = float(jn.value("dispX").toDouble(n.dispX));
+        n.dispY = float(jn.value("dispY").toDouble(n.dispY));
+        n.dispZ = float(jn.value("dispZ").toDouble(n.dispZ));
+        n.normalized = jn.value("normalized").toBool(n.normalized);
+        n.taperZ = jn.value("taperZ").toBool(n.taperZ);
+        n.taperStartZ = float(jn.value("taperStartZ").toDouble(n.taperStartZ));
+        n.taperEndZ = float(jn.value("taperEndZ").toDouble(n.taperEndZ));
+        n.taperAmount = float(jn.value("taperAmount").toDouble(n.taperAmount));
+    }
+    w3d::W3dModel::SquishParams s = guiSquish();
+    if (o.contains("squish")) {
+        QJsonObject js = o.value("squish").toObject();
+        s.enabled = js.value("enabled").toBool(s.enabled);
+        s.xyAmount = float(js.value("xyAmount").toDouble(s.xyAmount));
+        s.zAmount = float(js.value("zAmount").toDouble(s.zAmount));
+        s.curve = w3d::W3dModel::SquishParams::Curve(
+            js.value("curve").toInt(int(s.curve)));
+    }
+    setFilterGui(n, s); // triggers onFilterChanged -> live preview
+
     recomputeSchedule();
 }
 
-void EditMeshTexturesDialog::onFilterChanged() {
-    if (!model_)
-        return;
+w3d::W3dModel::NoiseParams EditMeshTexturesDialog::guiNoise() const {
     w3d::W3dModel::NoiseParams np;
     np.enabled = noiseGroup_->isChecked();
     np.scale = float(noiseScale_->value());
@@ -373,14 +406,42 @@ void EditMeshTexturesDialog::onFilterChanged() {
     np.taperStartZ = float(taperStartZ_->value());
     np.taperEndZ = float(taperEndZ_->value());
     np.taperAmount = float(taperAmount_->value());
+    return np;
+}
 
+w3d::W3dModel::SquishParams EditMeshTexturesDialog::guiSquish() const {
     w3d::W3dModel::SquishParams sp;
     sp.enabled = squishGroup_->isChecked();
     sp.xyAmount = float(squishXY_->value());
     sp.zAmount = float(squishZ_->value());
     sp.curve = w3d::W3dModel::SquishParams::Curve(squishCurve_->currentIndex());
+    return sp;
+}
 
-    model_->applyFilters(np, sp); // both disabled => clears
+void EditMeshTexturesDialog::setFilterGui(w3d::W3dModel::NoiseParams n,
+                                          w3d::W3dModel::SquishParams s) {
+    noiseScale_->setValue(n.scale);
+    noiseSeed_->setValue(int(n.seed));
+    noiseDispX_->setValue(n.dispX);
+    noiseDispY_->setValue(n.dispY);
+    noiseDispZ_->setValue(n.dispZ);
+    noiseNormalized_->setChecked(n.normalized);
+    taperZ_->setChecked(n.taperZ);
+    taperStartZ_->setValue(n.taperStartZ);
+    taperEndZ_->setValue(n.taperEndZ);
+    taperAmount_->setValue(n.taperAmount);
+    noiseGroup_->setChecked(n.enabled);
+
+    squishXY_->setValue(s.xyAmount);
+    squishZ_->setValue(s.zAmount);
+    squishCurve_->setCurrentIndex(int(s.curve));
+    squishGroup_->setChecked(s.enabled);
+}
+
+void EditMeshTexturesDialog::onFilterChanged() {
+    if (!model_)
+        return;
+    model_->applyFilters(guiNoise(), guiSquish()); // both disabled => clears
     emit previewChanged();
 }
 
