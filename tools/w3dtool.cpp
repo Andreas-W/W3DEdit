@@ -87,8 +87,9 @@ int main(int argc, char** argv) {
             }
             return out;
         };
+        w3d::W3dModel::SquishParams sp; // disabled: noise-only test path
         auto cleanV = worldVerts();
-        m.applyNoise(np);
+        m.applyFilters(np, sp);
         auto noisedV = worldVerts();
         float maxd = 0;
         for (size_t i = 0; i < cleanV.size() && i < noisedV.size(); ++i) {
@@ -96,14 +97,14 @@ int main(int argc, char** argv) {
             maxd = std::max(maxd, std::sqrt(dx*dx+dy*dy+dz*dz));
         }
         std::cout << "max vertex world displacement: " << maxd << "\n";
-        m.clearNoise(); m.applyNoise(np); // restore noised state for byte check below
+        m.clearFilters(); m.applyFilters(np, sp); // restore noised state for byte check below
         std::vector<w3d::W3dChunk> chk;
         // serialize current model by saving to temp-in-memory: reuse saveAs path
         m.saveAs("__noise_tmp.w3d", nullptr);
         std::vector<w3d::W3dChunk> noised; w3d::readW3DFile("__noise_tmp.w3d", noised, nullptr);
         std::vector<w3d::uint8> aN; w3d::serializeChunks(noised, aN);
 
-        m.clearNoise();
+        m.clearFilters();
         m.saveAs("__noise_tmp.w3d", nullptr);
         std::vector<w3d::W3dChunk> cleared; w3d::readW3DFile("__noise_tmp.w3d", cleared, nullptr);
         std::vector<w3d::uint8> aC; w3d::serializeChunks(cleared, aC);

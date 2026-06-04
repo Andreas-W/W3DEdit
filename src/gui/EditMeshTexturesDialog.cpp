@@ -115,6 +115,38 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     nv->addLayout(r3);
 
     filterCol->addWidget(noiseGroup_);
+
+    // Squish filter: global Z stretch + height-faded XY scale (after noise).
+    squishGroup_ = new QGroupBox("Squish", filterBox);
+    squishGroup_->setCheckable(true);
+    squishGroup_->setChecked(false);
+    auto* sv = new QVBoxLayout(squishGroup_);
+    sv->setContentsMargins(8, 4, 8, 4);
+    sv->setSpacing(4);
+
+    auto mkSquishSpin = [&](double def) {
+        auto* s = new QDoubleSpinBox(squishGroup_);
+        s->setRange(0.001, 100000.0); s->setDecimals(3); s->setValue(def);
+        s->setMaximumWidth(80);
+        return s;
+    };
+    squishXY_ = mkSquishSpin(1.0);
+    squishZ_ = mkSquishSpin(1.0);
+    auto* s1 = new QHBoxLayout();
+    s1->addWidget(new QLabel("XY Amount", squishGroup_)); s1->addWidget(squishXY_);
+    s1->addSpacing(8);
+    s1->addWidget(new QLabel("Z Amount", squishGroup_));  s1->addWidget(squishZ_);
+    s1->addStretch();
+    sv->addLayout(s1);
+
+    squishCurve_ = new QComboBox(squishGroup_);
+    squishCurve_->addItems({"Linear", "Exp", "Log"});
+    auto* s2 = new QHBoxLayout();
+    s2->addWidget(new QLabel("Falloff", squishGroup_)); s2->addWidget(squishCurve_);
+    s2->addStretch();
+    sv->addLayout(s2);
+
+    filterCol->addWidget(squishGroup_);
     root->addWidget(filterBox);
 
     // --- bottom buttons ---
@@ -140,27 +172,53 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     connect(cancelBtn, &QPushButton::clicked, this,
             &EditMeshTexturesDialog::reject);
 
-    // Noise: live preview on any change.
+    // Filters: live preview on any change.
     connect(noiseGroup_, &QGroupBox::toggled, this,
-            &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
     connect(noiseNormalized_, &QCheckBox::toggled, this,
-            &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
     auto dblChanged =
         QOverload<double>::of(&QDoubleSpinBox::valueChanged);
-    connect(noiseScale_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(noiseDispX_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(noiseDispY_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(noiseDispZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseScale_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(noiseDispX_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(noiseDispY_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(noiseDispZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
     connect(noiseSeed_, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
     connect(taperZ_, &QCheckBox::toggled, this,
-            &EditMeshTexturesDialog::onNoiseChanged);
-    connect(taperStartZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(taperEndZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(taperAmount_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
+    connect(taperStartZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(taperEndZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(taperAmount_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
 
-    // Reflect any noise already active on the model.
-    noiseGroup_->setChecked(model_ && model_->noiseActive());
+    connect(squishGroup_, &QGroupBox::toggled, this,
+            &EditMeshTexturesDialog::onFilterChanged);
+    connect(squishXY_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(squishZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(squishCurve_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &EditMeshTexturesDialog::onFilterChanged);
+
+    // Reflect any filters already active on the model.
+    if (model_ && model_->filtersActive()) {
+        const auto& n = model_->lastNoise();
+        noiseScale_->setValue(n.scale);
+        noiseSeed_->setValue(int(n.seed));
+        noiseDispX_->setValue(n.dispX);
+        noiseDispY_->setValue(n.dispY);
+        noiseDispZ_->setValue(n.dispZ);
+        noiseNormalized_->setChecked(n.normalized);
+        taperZ_->setChecked(n.taperZ);
+        taperStartZ_->setValue(n.taperStartZ);
+        taperEndZ_->setValue(n.taperEndZ);
+        taperAmount_->setValue(n.taperAmount);
+        noiseGroup_->setChecked(n.enabled);
+
+        const auto& s = model_->lastSquish();
+        squishXY_->setValue(s.xyAmount);
+        squishZ_->setValue(s.zAmount);
+        squishCurve_->setCurrentIndex(int(s.curve));
+        squishGroup_->setChecked(s.enabled);
+    }
 
     refreshPresetList();
     recomputeSchedule();
@@ -282,7 +340,7 @@ void EditMeshTexturesDialog::onLoadPreset() {
     recomputeSchedule();
 }
 
-void EditMeshTexturesDialog::onNoiseChanged() {
+void EditMeshTexturesDialog::onFilterChanged() {
     if (!model_)
         return;
     w3d::W3dModel::NoiseParams np;
@@ -297,14 +355,21 @@ void EditMeshTexturesDialog::onNoiseChanged() {
     np.taperStartZ = float(taperStartZ_->value());
     np.taperEndZ = float(taperEndZ_->value());
     np.taperAmount = float(taperAmount_->value());
-    model_->applyNoise(np); // enabled=false => clears
+
+    w3d::W3dModel::SquishParams sp;
+    sp.enabled = squishGroup_->isChecked();
+    sp.xyAmount = float(squishXY_->value());
+    sp.zAmount = float(squishZ_->value());
+    sp.curve = w3d::W3dModel::SquishParams::Curve(squishCurve_->currentIndex());
+
+    model_->applyFilters(np, sp); // both disabled => clears
     emit previewChanged();
 }
 
 void EditMeshTexturesDialog::reject() {
-    // Cancel: drop the live noise preview so the model is left untouched.
-    if (model_ && model_->noiseActive()) {
-        model_->clearNoise();
+    // Cancel: drop the live filter preview so the model is left untouched.
+    if (model_ && model_->filtersActive()) {
+        model_->clearFilters();
         emit previewChanged();
     }
     QDialog::reject();

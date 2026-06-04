@@ -269,12 +269,12 @@ void MainWindow::onEditMeshTextures() {
     materials_->refresh();
     viewport_->setModel(model_.get(), &locator_);
 
-    if (rc == QDialog::Accepted && (dlg.appliedCount() > 0 || model_->noiseActive())) {
+    if (rc == QDialog::Accepted && (dlg.appliedCount() > 0 || model_->filtersActive())) {
         setDirty(true);
         statusBar()->showMessage(
-            QString("Edit Mesh/Textures applied (textures: %1 chunk(s), noise: %2)")
+            QString("Edit Mesh/Textures applied (textures: %1 chunk(s), filters: %2)")
                 .arg(dlg.appliedCount())
-                .arg(model_->noiseActive() ? "on" : "off"));
+                .arg(model_->filtersActive() ? "on" : "off"));
     }
 }
 

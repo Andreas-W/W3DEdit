@@ -32,18 +32,18 @@ public:
     int appliedCount() const { return appliedCount_; }
 
 signals:
-    // Model geometry changed live (noise preview); refresh the 3D view.
+    // Model geometry changed live (filter preview); refresh the 3D view.
     void previewChanged();
 
 public slots:
-    void reject() override; // revert live noise preview before closing
+    void reject() override; // revert live filter preview before closing
 
 private slots:
     void recomputeSchedule();
     void onSavePreset();
     void onLoadPreset();
     void onApply();
-    void onNoiseChanged();
+    void onFilterChanged();
 
 private:
     struct Replacement {
@@ -74,6 +74,12 @@ private:
     QDoubleSpinBox* taperStartZ_ = nullptr;
     QDoubleSpinBox* taperEndZ_ = nullptr;
     QDoubleSpinBox* taperAmount_ = nullptr;
+
+    // Mesh Filters > Squish (applied after noise)
+    QGroupBox*      squishGroup_ = nullptr; // checkable: enables the squish filter
+    QDoubleSpinBox* squishXY_ = nullptr;
+    QDoubleSpinBox* squishZ_ = nullptr;
+    QComboBox*      squishCurve_ = nullptr; // Linear / Exp / Log
 
     std::vector<Replacement> schedule_;
     int appliedCount_ = 0;

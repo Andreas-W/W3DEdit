@@ -7,6 +7,7 @@
 #include "W3dStructs.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -134,15 +135,35 @@ public:
         bool   taperZ = false;
         float  taperStartZ = 0, taperEndZ = 0, taperAmount = 0;
     };
-    // Apply (idempotent: always recomputed from the pristine original). Displaces
-    // every vertex and every pivot/bone origin by a 3D noise field sampled at its
-    // world position. Reversible via clearNoise() until/unless saved.
-    void applyNoise(const NoiseParams& p);
-    void clearNoise(); // restore pristine geometry + pivots
-    bool noiseActive() const { return noiseActive_; }
+
+    // --- Squish filter (global Z stretch + height-faded XY scale) ----------
+    struct SquishParams {
+        bool  enabled = false;
+        float xyAmount = 1.0f; // XY scale factor reached at the highest Z point
+        float zAmount = 1.0f;  // uniform Z scale factor (about the Z=0 plane)
+        // How the XY scale ramps from 1.0 at Z=0 to xyAmount at the top.
+        enum class Curve { Linear, Exp, Log } curve = Curve::Linear;
+    };
+
+    // Apply mesh filters (idempotent: always recomputed from the pristine
+    // original). Order: noise first, then squish on the noised result. Displaces
+    // every vertex and every pivot/bone origin in world space. Reversible via
+    // clearFilters() until/unless saved.
+    void applyFilters(const NoiseParams& n, const SquishParams& s);
+    void clearFilters(); // restore pristine geometry + pivots
+    bool filtersActive() const { return filtersActive_; }
+    const NoiseParams&  lastNoise() const { return lastNoise_; }
+    const SquishParams& lastSquish() const { return lastSquish_; }
 
 private:
     void rebuild();
+    // Apply one world-space point deformation to all vertices and pivot/bone
+    // origins (hierarchy-aware), recomputing from the model's current state.
+    // build() is handed the current world bounding box (min + size) and returns
+    // the per-point transform to apply.
+    void applyDeform(
+        const std::function<std::function<void(float&, float&, float&)>(
+            const float mn[3], const float size[3])>& build);
     void parseHierarchy();
     void parseMeshes();
     void parseHLod();
@@ -157,9 +178,11 @@ private:
     std::string             hlodHierName_;
     bool                    hasHLod_ = false;
 
-    // Noise reversibility: pristine bytes of touched VERTICES/PIVOTS chunks.
-    std::vector<std::pair<W3dChunk*, std::vector<uint8>>> noiseBackup_;
-    bool                    noiseActive_ = false;
+    // Filter reversibility: pristine bytes of touched VERTICES/PIVOTS chunks.
+    std::vector<std::pair<W3dChunk*, std::vector<uint8>>> filterBackup_;
+    bool                    filtersActive_ = false;
+    NoiseParams             lastNoise_;
+    SquishParams            lastSquish_;
 };
 
 } // namespace w3d

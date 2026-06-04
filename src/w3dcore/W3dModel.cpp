@@ -552,36 +552,20 @@ W3dChunk* findPivotsChunk(std::vector<W3dChunk>& chunks) {
 }
 } // namespace
 
-void W3dModel::clearNoise() {
-    if (noiseBackup_.empty())
+void W3dModel::clearFilters() {
+    if (filterBackup_.empty())
         return;
-    for (auto& b : noiseBackup_)
+    for (auto& b : filterBackup_)
         b.first->data = b.second; // restore pristine bytes
-    noiseBackup_.clear();
-    noiseActive_ = false;
+    filterBackup_.clear();
+    filtersActive_ = false;
     rebuild();
 }
 
-void W3dModel::applyNoise(const NoiseParams& p) {
-    if (!p.enabled) {
-        clearNoise();
-        return;
-    }
-    // Capture pristine bytes once (PIVOTS + every mesh's VERTICES leaf).
-    if (noiseBackup_.empty()) {
-        if (W3dChunk* pv = findPivotsChunk(chunks_))
-            noiseBackup_.emplace_back(pv, pv->data);
-        for (auto& top : chunks_)
-            if (top.id == W3D_CHUNK_MESH)
-                if (W3dChunk* v = top.findChild(W3D_CHUNK_VERTICES))
-                    noiseBackup_.emplace_back(v, v->data);
-    }
-    // Restore pristine, then recompute typed views so we work from clean data.
-    for (auto& b : noiseBackup_)
-        b.first->data = b.second;
-    rebuild();
-
-    // Clean per-bone world matrices (bind pose) before we displace anything.
+void W3dModel::applyDeform(
+    const std::function<std::function<void(float&, float&, float&)>(
+        const float mn[3], const float size[3])>& build) {
+    // Clean per-bone world matrices (bind pose) from the current state.
     std::vector<Mat4> cleanW;
     cleanW.reserve(hierarchy_.pivots.size());
     for (const auto& pivot : hierarchy_.pivots)
@@ -600,45 +584,16 @@ void W3dModel::applyNoise(const NoiseParams& p) {
     }
     float size[3];
     for (int k = 0; k < 3; ++k) size[k] = (mx[k] > mn[k]) ? (mx[k] - mn[k]) : 1.0f;
-    float scale = (p.scale != 0.0f) ? p.scale : 1.0f;
 
-    // Noise offset sampled at a world point (independent per axis).
-    auto noiseAt = [&](float x, float y, float z, float& ox, float& oy, float& oz) {
-        float c[3];
-        if (p.normalized) {
-            c[0] = (x - mn[0]) / size[0] * scale;
-            c[1] = (y - mn[1]) / size[1] * scale;
-            c[2] = (z - mn[2]) / size[2] * scale;
-        } else {
-            c[0] = x / scale; c[1] = y / scale; c[2] = z / scale;
-        }
-        ox = p.dispX * valueNoise(c[0], c[1], c[2], p.seed + 0x10);
-        oy = p.dispY * valueNoise(c[0], c[1], c[2], p.seed + 0x20);
-        oz = p.dispZ * valueNoise(c[0], c[1], c[2], p.seed + 0x30);
-
-        // Taper along Z: scale the whole displacement by a height-based factor.
-        if (p.taperZ) {
-            float tz = p.normalized ? (z - mn[2]) / size[2] : z;
-            // Amount below Start Z, 1.0 above End Z, linear in between.
-            float factor;
-            if (std::abs(p.taperEndZ - p.taperStartZ) < 1e-6f) {
-                factor = (tz >= p.taperStartZ) ? 1.0f : p.taperAmount;
-            } else {
-                float a = (tz - p.taperStartZ) / (p.taperEndZ - p.taperStartZ);
-                a = std::min(1.0f, std::max(0.0f, a));
-                factor = p.taperAmount + a * (1.0f - p.taperAmount);
-            }
-            ox *= factor; oy *= factor; oz *= factor;
-        }
-    };
+    // Per-point world-space transform supplied by the caller.
+    auto xform = build(mn, size);
 
     // --- displace pivots/bones (hierarchy-aware), build new world matrices ---
     std::vector<Mat4> newW(cleanW.size());
     std::vector<W3dVectorStruct> newTrans(cleanW.size());
     for (size_t i = 0; i < cleanW.size(); ++i) {
-        float ox = cleanW[i][12], oy = cleanW[i][13], oz = cleanW[i][14];
-        float dx, dy, dz; noiseAt(ox, oy, oz, dx, dy, dz);
-        float nox = ox + dx, noy = oy + dy, noz = oz + dz; // desired new world origin
+        float nox = cleanW[i][12], noy = cleanW[i][13], noz = cleanW[i][14];
+        xform(nox, noy, noz); // desired new world origin
         const auto& piv = hierarchy_.pivots[i];
         Mat4 local;
         if (piv.parentIdx == 0xffffffffu || piv.parentIdx >= i) {
@@ -669,7 +624,7 @@ void W3dModel::applyNoise(const NoiseParams& p) {
         }
     }
 
-    // --- displace geometry: land each vertex at worldPos + noise(worldPos) ---
+    // --- displace geometry: land each vertex at xform(worldPos) ---
     size_t meshIdx = 0;
     for (auto& top : chunks_) {
         if (top.id != W3D_CHUNK_MESH)
@@ -688,15 +643,101 @@ void W3dModel::applyNoise(const NoiseParams& p) {
         for (size_t i = 0; i < count; ++i) {
             const auto& v = mesh.vertices[i];
             float wx, wy, wz; transformPoint(origMW, v.X, v.Y, v.Z, wx, wy, wz);
-            float dx, dy, dz; noiseAt(wx, wy, wz, dx, dy, dz);
+            xform(wx, wy, wz);
             float nx, ny, nz;
-            transformPoint(newMWInv, wx + dx, wy + dy, wz + dz, nx, ny, nz);
+            transformPoint(newMWInv, wx, wy, wz, nx, ny, nz);
             verts[i] = {nx, ny, nz};
         }
     }
 
-    noiseActive_ = true;
     rebuild();
+}
+
+void W3dModel::applyFilters(const NoiseParams& n, const SquishParams& s) {
+    lastNoise_ = n;
+    lastSquish_ = s;
+    if (!n.enabled && !s.enabled) {
+        clearFilters();
+        return;
+    }
+    // Capture pristine bytes once (PIVOTS + every mesh's VERTICES leaf).
+    if (filterBackup_.empty()) {
+        if (W3dChunk* pv = findPivotsChunk(chunks_))
+            filterBackup_.emplace_back(pv, pv->data);
+        for (auto& top : chunks_)
+            if (top.id == W3D_CHUNK_MESH)
+                if (W3dChunk* v = top.findChild(W3D_CHUNK_VERTICES))
+                    filterBackup_.emplace_back(v, v->data);
+    }
+    // Restore pristine, then recompute typed views so we work from clean data.
+    for (auto& b : filterBackup_)
+        b.first->data = b.second;
+    rebuild();
+
+    // --- Noise pass (procedural displacement), recomputed from pristine. ---
+    if (n.enabled) {
+        applyDeform([&](const float mn[3], const float size[3]) {
+            float scale = (n.scale != 0.0f) ? n.scale : 1.0f;
+            float lmn[3] = {mn[0], mn[1], mn[2]};
+            float lsz[3] = {size[0], size[1], size[2]};
+            return [=](float& x, float& y, float& z) {
+                float c[3];
+                if (n.normalized) {
+                    c[0] = (x - lmn[0]) / lsz[0] * scale;
+                    c[1] = (y - lmn[1]) / lsz[1] * scale;
+                    c[2] = (z - lmn[2]) / lsz[2] * scale;
+                } else {
+                    c[0] = x / scale; c[1] = y / scale; c[2] = z / scale;
+                }
+                float ox = n.dispX * valueNoise(c[0], c[1], c[2], n.seed + 0x10);
+                float oy = n.dispY * valueNoise(c[0], c[1], c[2], n.seed + 0x20);
+                float oz = n.dispZ * valueNoise(c[0], c[1], c[2], n.seed + 0x30);
+                // Taper along Z: scale the whole displacement by a height factor.
+                if (n.taperZ) {
+                    float tz = n.normalized ? (z - lmn[2]) / lsz[2] : z;
+                    float factor;
+                    if (std::abs(n.taperEndZ - n.taperStartZ) < 1e-6f) {
+                        factor = (tz >= n.taperStartZ) ? 1.0f : n.taperAmount;
+                    } else {
+                        float a = (tz - n.taperStartZ) /
+                                  (n.taperEndZ - n.taperStartZ);
+                        a = std::min(1.0f, std::max(0.0f, a));
+                        factor = n.taperAmount + a * (1.0f - n.taperAmount);
+                    }
+                    ox *= factor; oy *= factor; oz *= factor;
+                }
+                x += ox; y += oy; z += oz;
+            };
+        });
+    }
+
+    // --- Squish pass: global Z stretch + height-faded XY scale. -----------
+    // Applied after noise, on the noised bounding box. XY is scaled about the
+    // model's vertical (XY-center) axis; the scale fades from 1.0 at the Z=0
+    // plane to xyAmount at the highest Z point. Z is scaled about Z=0.
+    if (s.enabled) {
+        applyDeform([&](const float mn[3], const float mx_size[3]) {
+            float cx = mn[0] + mx_size[0] * 0.5f; // XY center of the bbox
+            float cy = mn[1] + mx_size[1] * 0.5f;
+            float topZ = mn[2] + mx_size[2];      // highest Z in the model
+            return [=](float& x, float& y, float& z) {
+                float h = (topZ > 1e-6f) ? z / topZ : 0.0f; // 0 at Z=0, 1 at top
+                h = std::min(1.0f, std::max(0.0f, h));
+                float t;
+                switch (s.curve) {
+                case SquishParams::Curve::Exp: t = h * h;            break;
+                case SquishParams::Curve::Log: t = std::sqrt(h);     break;
+                default:                       t = h;                break; // Linear
+                }
+                float fxy = 1.0f + (s.xyAmount - 1.0f) * t;
+                x = cx + (x - cx) * fxy;
+                y = cy + (y - cy) * fxy;
+                z = z * s.zAmount;
+            };
+        });
+    }
+
+    filtersActive_ = true;
 }
 
 } // namespace w3d
