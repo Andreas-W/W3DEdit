@@ -4,6 +4,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -146,9 +147,8 @@ BatchExportDialog::BatchExportDialog(w3d::W3dModel* model,
 }
 
 QString BatchExportDialog::batchPresetDir() {
-    QString d = QStandardPaths::writableLocation(
-                    QStandardPaths::AppConfigLocation) +
-                "/batch_presets";
+    // Portable: batch presets live next to the executable.
+    QString d = QCoreApplication::applicationDirPath() + "/batch_presets";
     QDir().mkpath(d);
     return d;
 }

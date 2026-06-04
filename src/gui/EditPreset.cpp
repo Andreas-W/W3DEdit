@@ -1,11 +1,11 @@
 #include "EditPreset.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QStandardPaths>
 
 namespace gui {
 
@@ -71,9 +71,8 @@ EditPreset EditPreset::fromJson(const QJsonObject& o, const EditPreset& defaults
 }
 
 QString editPresetDir() {
-    QString d = QStandardPaths::writableLocation(
-                    QStandardPaths::AppConfigLocation) +
-                "/presets";
+    // Portable: presets live next to the executable.
+    QString d = QCoreApplication::applicationDirPath() + "/presets";
     QDir().mkpath(d);
     return d;
 }
