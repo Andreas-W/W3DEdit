@@ -44,6 +44,7 @@ private slots:
     void onLoadPreset();
     void onApply();
     void onFilterChanged();
+    void onTexPreviewToggled(bool on);
 
 private:
     struct Replacement {
@@ -52,6 +53,8 @@ private:
     };
 
     void refreshPresetList();
+    void applyTexPreview();  // live-apply scheduled texture renames to the model
+    void revertTexPreview(); // undo a live texture-rename preview
     static QString presetDir();
 
     w3d::W3dModel*             model_;
@@ -60,6 +63,7 @@ private:
     QComboBox*   presetCombo_ = nullptr;
     QLineEdit*   suffixEdit_ = nullptr;
     QCheckBox*   replaceCurrentSuffix_ = nullptr;
+    QCheckBox*   texPreview_ = nullptr; // live-preview replacements in the 3D view
     QListWidget* scheduleList_ = nullptr;
 
     // Mesh Filters > Noise
@@ -82,6 +86,8 @@ private:
     QComboBox*      squishCurve_ = nullptr; // Linear / Exp / Log
 
     std::vector<Replacement> schedule_;
+    std::vector<Replacement> appliedPreview_; // renames currently live in the model
+    bool texPreviewActive_ = false;
     int appliedCount_ = 0;
 };
 

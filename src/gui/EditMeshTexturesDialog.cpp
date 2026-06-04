@@ -50,6 +50,8 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     replaceCurrentSuffix_ =
         new QCheckBox("Replace current suffix", replBox);
     replCol->addWidget(replaceCurrentSuffix_);
+    texPreview_ = new QCheckBox("Preview replacements in 3D view", replBox);
+    replCol->addWidget(texPreview_);
     replCol->addWidget(new QLabel("Scheduled replacements:", replBox));
     scheduleList_ = new QListWidget(replBox);
     replCol->addWidget(scheduleList_, 1);
@@ -107,6 +109,9 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     taperStartZ_ = mkSpin(-100000.0, 100000.0, 0.0);
     taperEndZ_ = mkSpin(-100000.0, 100000.0, 1.0);
     taperAmount_ = mkSpin(-100000.0, 100000.0, 0.0);
+    taperStartZ_->setSingleStep(0.1);
+    taperEndZ_->setSingleStep(0.1);
+    taperAmount_->setSingleStep(0.1);
     auto* r3 = new QHBoxLayout();
     r3->addWidget(new QLabel("Start", noiseGroup_));  r3->addWidget(taperStartZ_);
     r3->addWidget(new QLabel("End", noiseGroup_));    r3->addWidget(taperEndZ_);
@@ -127,6 +132,7 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     auto mkSquishSpin = [&](double def) {
         auto* s = new QDoubleSpinBox(squishGroup_);
         s->setRange(0.001, 100000.0); s->setDecimals(3); s->setValue(def);
+        s->setSingleStep(0.1);
         s->setMaximumWidth(80);
         return s;
     };
@@ -163,6 +169,8 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
             &EditMeshTexturesDialog::recomputeSchedule);
     connect(replaceCurrentSuffix_, &QCheckBox::toggled, this,
             &EditMeshTexturesDialog::recomputeSchedule);
+    connect(texPreview_, &QCheckBox::toggled, this,
+            &EditMeshTexturesDialog::onTexPreviewToggled);
     connect(loadBtn, &QPushButton::clicked, this,
             &EditMeshTexturesDialog::onLoadPreset);
     connect(saveBtn, &QPushButton::clicked, this,
@@ -240,6 +248,12 @@ void EditMeshTexturesDialog::refreshPresetList() {
 }
 
 void EditMeshTexturesDialog::recomputeSchedule() {
+    // Drop any live preview first so we recompute against the ORIGINAL texture
+    // names, not the previewed ones.
+    const bool wasPreviewing = texPreviewActive_;
+    if (wasPreviewing)
+        revertTexPreview();
+
     schedule_.clear();
     scheduleList_->clear();
     if (!model_ || !locator_)
@@ -309,6 +323,10 @@ void EditMeshTexturesDialog::recomputeSchedule() {
 
     if (schedule_.empty())
         scheduleList_->addItem("(no matching replacement textures found)");
+
+    // Re-apply the live preview for the freshly computed schedule.
+    if (wasPreviewing && texPreview_ && texPreview_->isChecked())
+        applyTexPreview();
 }
 
 void EditMeshTexturesDialog::onSavePreset() {
@@ -366,8 +384,47 @@ void EditMeshTexturesDialog::onFilterChanged() {
     emit previewChanged();
 }
 
+void EditMeshTexturesDialog::applyTexPreview() {
+    if (!model_)
+        return;
+    appliedPreview_.clear();
+    appliedCount_ = 0;
+    for (const auto& r : schedule_) {
+        int n = model_->renameTexture(r.oldName.toStdString(),
+                                      r.newName.toStdString());
+        if (n > 0) { appliedPreview_.push_back(r); appliedCount_ += n; }
+    }
+    texPreviewActive_ = !appliedPreview_.empty();
+    emit previewChanged();
+}
+
+void EditMeshTexturesDialog::revertTexPreview() {
+    if (!model_ || appliedPreview_.empty()) {
+        texPreviewActive_ = false;
+        return;
+    }
+    // Undo in reverse order: rename each new name back to its original.
+    for (auto it = appliedPreview_.rbegin(); it != appliedPreview_.rend(); ++it)
+        model_->renameTexture(it->newName.toStdString(),
+                              it->oldName.toStdString());
+    appliedPreview_.clear();
+    texPreviewActive_ = false;
+    appliedCount_ = 0;
+    emit previewChanged();
+}
+
+void EditMeshTexturesDialog::onTexPreviewToggled(bool on) {
+    if (!model_)
+        return;
+    revertTexPreview(); // clear any existing preview first
+    if (on)
+        applyTexPreview();
+}
+
 void EditMeshTexturesDialog::reject() {
-    // Cancel: drop the live filter preview so the model is left untouched.
+    // Cancel: drop the live texture + filter previews so the model is untouched.
+    if (model_ && texPreviewActive_)
+        revertTexPreview(); // emits previewChanged
     if (model_ && model_->filtersActive()) {
         model_->clearFilters();
         emit previewChanged();
@@ -376,6 +433,12 @@ void EditMeshTexturesDialog::reject() {
 }
 
 void EditMeshTexturesDialog::onApply() {
+    // If a live preview is active the renames are already committed in the
+    // model; appliedCount_ already holds the chunk count.
+    if (texPreviewActive_) {
+        accept();
+        return;
+    }
     appliedCount_ = 0;
     for (const auto& r : schedule_)
         appliedCount_ += model_->renameTexture(r.oldName.toStdString(),
