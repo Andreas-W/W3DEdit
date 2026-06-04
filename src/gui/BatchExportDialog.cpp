@@ -17,7 +17,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QIntValidator>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScrollArea>
 #include <QStandardPaths>
 #include <QVBoxLayout>
@@ -62,6 +64,20 @@ BatchExportDialog::BatchExportDialog(w3d::W3dModel* model,
     baseRow->addWidget(new QLabel("Base filename", outBox));
     baseRow->addWidget(baseName_, 1);
     outCol->addLayout(baseRow);
+
+    // Noise seed override: blank => each preset keeps its own seed.
+    auto* seedRow = new QHBoxLayout();
+    seedOverride_ = new QLineEdit(outBox);
+    seedOverride_->setValidator(new QIntValidator(0, 2147483647, this));
+    seedOverride_->setPlaceholderText("(use preset seed)");
+    auto* randBtn = new QPushButton("Random", outBox);
+    seedRow->addWidget(new QLabel("Noise seed override", outBox));
+    seedRow->addWidget(seedOverride_, 1);
+    seedRow->addWidget(randBtn);
+    outCol->addLayout(seedRow);
+
+    appendSuffix_ = new QCheckBox("Append to existing suffix", outBox);
+    outCol->addWidget(appendSuffix_);
     root->addWidget(outBox);
 
     // Prefill from the loaded model.
@@ -95,11 +111,8 @@ BatchExportDialog::BatchExportDialog(w3d::W3dModel* model,
     root->addWidget(entryBox, 1);
 
     // --- Options ---
-    appendSuffix_ = new QCheckBox(
-        "Append suffix to an existing suffix in the base filename", this);
     overwrite_ = new QCheckBox(
         "Overwrite existing files (otherwise confirm each)", this);
-    root->addWidget(appendSuffix_);
     root->addWidget(overwrite_);
 
     // --- bottom buttons ---
@@ -114,6 +127,10 @@ BatchExportDialog::BatchExportDialog(w3d::W3dModel* model,
 
     connect(browseBtn, &QPushButton::clicked, this,
             &BatchExportDialog::onBrowseFolder);
+    connect(randBtn, &QPushButton::clicked, this, [this] {
+        seedOverride_->setText(
+            QString::number(QRandomGenerator::global()->bounded(2147483647)));
+    });
     connect(addBtn, &QPushButton::clicked, this,
             &BatchExportDialog::onAddEntry);
     connect(loadBtn, &QPushButton::clicked, this,
@@ -201,6 +218,7 @@ void BatchExportDialog::onSaveBatchPreset() {
     QJsonObject o;
     o["outputFolder"] = outFolder_->text();
     o["baseName"] = baseName_->text();
+    o["seedOverride"] = seedOverride_->text();
     o["appendSuffix"] = appendSuffix_->isChecked();
     o["overwrite"] = overwrite_->isChecked();
     QJsonArray arr;
@@ -229,6 +247,7 @@ void BatchExportDialog::onLoadBatchPreset() {
     QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
     outFolder_->setText(o.value("outputFolder").toString(outFolder_->text()));
     baseName_->setText(o.value("baseName").toString(baseName_->text()));
+    seedOverride_->setText(o.value("seedOverride").toString());
     appendSuffix_->setChecked(o.value("appendSuffix").toBool());
     overwrite_->setChecked(o.value("overwrite").toBool());
 
@@ -278,6 +297,11 @@ void BatchExportDialog::onExport() {
     const bool append = appendSuffix_->isChecked();
     bool overwriteAll = overwrite_->isChecked();
 
+    // Optional noise-seed override applied to every entry's preset.
+    bool seedOk = false;
+    const uint32_t seedValue =
+        uint32_t(seedOverride_->text().trimmed().toUInt(&seedOk));
+
     int written = 0, skipped = 0;
     QStringList errors;
 
@@ -294,17 +318,29 @@ void BatchExportDialog::onExport() {
             errors << ("preset not found: " + presetName);
             continue;
         }
+        if (seedOk) // non-empty, valid override => force the seed for all files
+            preset.noise.seed = seedValue;
 
-        // Build the output name. Append => keep any existing suffix; otherwise
-        // replace a trailing "_token" suffix on the base name.
+        // Build the output name.
+        //  append  => glue onto an existing suffix directly: "x_a" + "d" => "x_ad"
+        //             (no existing suffix => add a separator: "x" + "d" => "x_d")
+        //  replace => swap a trailing "_token" suffix: "x_a" + "d" => "x_d"
         QString outBase;
+        const int us = base.lastIndexOf('_');
         if (append) {
-            outBase = base + "_" + suffix;
+            outBase = (us > 0) ? base + suffix : base + "_" + suffix;
         } else {
-            int us = base.lastIndexOf('_');
             outBase = (us > 0 ? base.left(us) : base) + "_" + suffix;
         }
         const QString outPath = outDir.filePath(outBase + "." + ext);
+
+        // W3D name fields are char[16] => 15 chars max. The internal model name
+        // must equal the filename stem or the model loads blank/invalid, so a
+        // longer stem can't be exported.
+        if (outBase.length() > 15) {
+            errors << ("name too long (max 15): " + outBase);
+            continue;
+        }
 
         if (QFileInfo::exists(outPath) && !overwriteAll) {
             auto btn = QMessageBox::question(
@@ -331,6 +367,9 @@ void BatchExportDialog::onExport() {
             continue;
         }
         applyEditPreset(m, *locator_, preset);
+        // Match the internal model name to the new filename stem (W3D convention
+        // is uppercase) so Generals/W3DView can resolve the exported model.
+        m.renameModel(outBase.toUpper().toStdString());
         if (!m.saveAs(outPath.toStdString(), &err)) {
             errors << ("save failed for " + outBase + ": " +
                        QString::fromStdString(err));

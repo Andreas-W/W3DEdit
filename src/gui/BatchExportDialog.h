@@ -49,6 +49,7 @@ private:
 
     QLineEdit*   outFolder_ = nullptr;
     QLineEdit*   baseName_ = nullptr;
+    QLineEdit*   seedOverride_ = nullptr; // empty => use each preset's own seed
     QComboBox*   batchPreset_ = nullptr;
     QVBoxLayout* entryLayout_ = nullptr; // holds the dynamic entry rows
     QCheckBox*   appendSuffix_ = nullptr;
