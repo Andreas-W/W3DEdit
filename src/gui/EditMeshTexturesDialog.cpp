@@ -1,5 +1,7 @@
 #include "EditMeshTexturesDialog.h"
 
+#include "EditPreset.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -215,18 +217,12 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
 }
 
 QString EditMeshTexturesDialog::presetDir() {
-    QString d = QStandardPaths::writableLocation(
-                    QStandardPaths::AppConfigLocation) +
-                "/presets";
-    QDir().mkpath(d);
-    return d;
+    return editPresetDir();
 }
 
 void EditMeshTexturesDialog::refreshPresetList() {
     presetCombo_->clear();
-    QDir d(presetDir());
-    for (const auto& fi : d.entryInfoList({"*.json"}, QDir::Files, QDir::Name))
-        presetCombo_->addItem(fi.completeBaseName());
+    presetCombo_->addItems(listEditPresets());
 }
 
 void EditMeshTexturesDialog::recomputeSchedule() {
@@ -241,66 +237,13 @@ void EditMeshTexturesDialog::recomputeSchedule() {
     if (!model_ || !locator_)
         return;
 
-    // Parse the suffix list (trimmed, non-empty, order preserved).
-    QStringList suffixes;
-    for (const QString& part : suffixEdit_->text().split(',')) {
-        QString t = part.trimmed();
-        if (!t.isEmpty())
-            suffixes << t;
-    }
-    const bool replace = replaceCurrentSuffix_->isChecked();
-    if (suffixes.isEmpty() && !replace)
-        return; // nothing to do
-
-    auto listed = [&](const QString& tok) {
-        for (const QString& s : suffixes)
-            if (s.compare(tok, Qt::CaseInsensitive) == 0)
-                return true;
-        return false;
-    };
-
-    for (const auto& nameStd : model_->allTextureNames()) {
-        QString name = QString::fromStdString(nameStd);
-        QString stem = QFileInfo(name).completeBaseName(); // strips extension
-
-        // Ordered candidate stems to look for on disk.
-        std::vector<QString> candidates;
-        if (suffixes.isEmpty()) {
-            // Empty list + replace => strip the current suffix (any trailing
-            // "_token") and use the bare base.
-            int us = stem.lastIndexOf('_');
-            if (us > 0)
-                candidates.push_back(stem.left(us));
-        } else {
-            for (const QString& s : suffixes) {
-                QString rootStem = stem;
-                if (replace) {
-                    int us = stem.lastIndexOf('_');
-                    if (us > 0 && listed(stem.mid(us + 1)))
-                        rootStem = stem.left(us);
-                }
-                candidates.push_back(rootStem + "_" + s);
-            }
-        }
-
-        for (const QString& candStem : candidates) {
-            if (candStem.compare(stem, Qt::CaseInsensitive) == 0)
-                continue; // already this variant
-
-            // Prefer .dds, fall back to .tga; case-insensitive on disk.
-            std::string hit =
-                locator_->resolveExact((candStem + ".dds").toStdString());
-            if (hit.empty())
-                hit = locator_->resolveExact((candStem + ".tga").toStdString());
-            if (hit.empty())
-                continue;
-
-            QString newName =
-                QFileInfo(QString::fromStdString(hit)).fileName();
-            schedule_.push_back({name, newName});
-            scheduleList_->addItem(name + "   →   " + newName);
-            break; // first matching candidate wins
-        }
+    for (const auto& [oldName, newName] : computeTextureReplacements(
+             *model_, *locator_, suffixEdit_->text(),
+             replaceCurrentSuffix_->isChecked())) {
+        QString from = QString::fromStdString(oldName);
+        QString to = QString::fromStdString(newName);
+        schedule_.push_back({from, to});
+        scheduleList_->addItem(from + "   →   " + to);
     }
 
     if (schedule_.empty())
@@ -317,79 +260,29 @@ void EditMeshTexturesDialog::onSavePreset() {
                                          QLineEdit::Normal, "", &ok);
     if (!ok || name.trimmed().isEmpty())
         return;
-    QJsonObject o;
-    o["suffixes"] = suffixEdit_->text();
-    o["replaceCurrentSuffix"] = replaceCurrentSuffix_->isChecked();
-
-    const auto n = guiNoise();
-    QJsonObject jn;
-    jn["enabled"] = n.enabled;
-    jn["scale"] = n.scale;
-    jn["seed"] = double(n.seed);
-    jn["dispX"] = n.dispX;
-    jn["dispY"] = n.dispY;
-    jn["dispZ"] = n.dispZ;
-    jn["normalized"] = n.normalized;
-    jn["taperZ"] = n.taperZ;
-    jn["taperStartZ"] = n.taperStartZ;
-    jn["taperEndZ"] = n.taperEndZ;
-    jn["taperAmount"] = n.taperAmount;
-    o["noise"] = jn;
-
-    const auto s = guiSquish();
-    QJsonObject js;
-    js["enabled"] = s.enabled;
-    js["xyAmount"] = s.xyAmount;
-    js["zAmount"] = s.zAmount;
-    js["curve"] = int(s.curve);
-    o["squish"] = js;
-
-    QFile f(presetDir() + "/" + name.trimmed() + ".json");
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(o).toJson());
+    EditPreset p;
+    p.suffixes = suffixEdit_->text();
+    p.replaceCurrentSuffix = replaceCurrentSuffix_->isChecked();
+    p.noise = guiNoise();
+    p.squish = guiSquish();
+    saveEditPresetFile(name.trimmed(), p);
     refreshPresetList();
     presetCombo_->setCurrentText(name.trimmed());
 }
 
 void EditMeshTexturesDialog::onLoadPreset() {
-    QString name = presetCombo_->currentText();
-    if (name.isEmpty())
+    // Default to current GUI values so a partial/older preset doesn't wipe
+    // settings it omits.
+    EditPreset p;
+    p.suffixes = suffixEdit_->text();
+    p.replaceCurrentSuffix = replaceCurrentSuffix_->isChecked();
+    p.noise = guiNoise();
+    p.squish = guiSquish();
+    if (!loadEditPresetFile(presetCombo_->currentText(), p))
         return;
-    QFile f(presetDir() + "/" + name + ".json");
-    if (!f.open(QIODevice::ReadOnly))
-        return;
-    QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-    suffixEdit_->setText(o.value("suffixes").toString());
-    replaceCurrentSuffix_->setChecked(o.value("replaceCurrentSuffix").toBool());
-
-    // Filters: fall back to current GUI values for any missing key (older
-    // presets) so a partial file doesn't wipe the user's settings.
-    w3d::W3dModel::NoiseParams n = guiNoise();
-    if (o.contains("noise")) {
-        QJsonObject jn = o.value("noise").toObject();
-        n.enabled = jn.value("enabled").toBool(n.enabled);
-        n.scale = float(jn.value("scale").toDouble(n.scale));
-        n.seed = uint32_t(jn.value("seed").toDouble(n.seed));
-        n.dispX = float(jn.value("dispX").toDouble(n.dispX));
-        n.dispY = float(jn.value("dispY").toDouble(n.dispY));
-        n.dispZ = float(jn.value("dispZ").toDouble(n.dispZ));
-        n.normalized = jn.value("normalized").toBool(n.normalized);
-        n.taperZ = jn.value("taperZ").toBool(n.taperZ);
-        n.taperStartZ = float(jn.value("taperStartZ").toDouble(n.taperStartZ));
-        n.taperEndZ = float(jn.value("taperEndZ").toDouble(n.taperEndZ));
-        n.taperAmount = float(jn.value("taperAmount").toDouble(n.taperAmount));
-    }
-    w3d::W3dModel::SquishParams s = guiSquish();
-    if (o.contains("squish")) {
-        QJsonObject js = o.value("squish").toObject();
-        s.enabled = js.value("enabled").toBool(s.enabled);
-        s.xyAmount = float(js.value("xyAmount").toDouble(s.xyAmount));
-        s.zAmount = float(js.value("zAmount").toDouble(s.zAmount));
-        s.curve = w3d::W3dModel::SquishParams::Curve(
-            js.value("curve").toInt(int(s.curve)));
-    }
-    setFilterGui(n, s); // triggers onFilterChanged -> live preview
-
+    suffixEdit_->setText(p.suffixes);
+    replaceCurrentSuffix_->setChecked(p.replaceCurrentSuffix);
+    setFilterGui(p.noise, p.squish); // triggers onFilterChanged -> live preview
     recomputeSchedule();
 }
 

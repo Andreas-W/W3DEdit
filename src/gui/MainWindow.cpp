@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "BatchExportDialog.h"
 #include "EditMeshTexturesDialog.h"
 #include "MaterialListWidget.h"
 #include "MaterialPanel.h"
@@ -54,6 +55,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction("Edit Mesh/Textures…", this,
                          &MainWindow::onEditMeshTextures);
+    toolsMenu->addAction("Batch Export…", this, &MainWindow::onBatchExport);
 
     connect(tree_, &SubobjectTree::meshSelected, materials_,
             &MaterialPanel::showMesh);
@@ -276,6 +278,15 @@ void MainWindow::onEditMeshTextures() {
                 .arg(dlg.appliedCount())
                 .arg(model_->filtersActive() ? "on" : "off"));
     }
+}
+
+void MainWindow::onBatchExport() {
+    if (!model_) {
+        QMessageBox::information(this, "Batch Export", "No model loaded.");
+        return;
+    }
+    BatchExportDialog dlg(model_.get(), &locator_, this);
+    dlg.exec();
 }
 
 void MainWindow::onTextureRenamed(const QString& oldName,
