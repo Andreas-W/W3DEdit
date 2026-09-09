@@ -63,6 +63,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             &MainWindow::selectMeshByName);
     connect(matList_, &MaterialListWidget::textureRenamed, this,
             &MainWindow::onTextureRenamed);
+    connect(tree_, &SubobjectTree::meshRenamed, this,
+            &MainWindow::onMeshRenamed);
+    connect(tree_, &SubobjectTree::boneRenamed, this,
+            &MainWindow::onBoneRenamed);
 
     // Restore most-recently-used folders.
     QSettings s("W3DEdit", "W3DEdit");
@@ -127,6 +131,15 @@ void MainWindow::applyTextureFolders() {
     for (const auto& f : folders)
         v.push_back(f.toStdString());
     locator_.setSearchFolders(v);
+}
+
+// Every rename rebuilds the model's typed views, which invalidates the Mesh /
+// TextureRef pointers the widgets hold. Re-populate them all from the model.
+void MainWindow::refreshViews() {
+    tree_->populate(model_.get());
+    matList_->populate(model_.get());
+    materials_->refresh();
+    viewport_->setModel(model_.get(), &locator_);
 }
 
 void MainWindow::openFile(const QString& path) {
@@ -221,10 +234,7 @@ void MainWindow::onSaveAs() {
                             .arg(oldBase, newBase)
                             .arg(n);
             // typed views were rebuilt; refresh dependent UI
-            tree_->populate(model_.get());
-            matList_->populate(model_.get());
-            materials_->refresh();
-            viewport_->setModel(model_.get(), &locator_);
+            refreshViews();
         }
         if (!rerr.empty())
             QMessageBox::warning(this, "Rename note",
@@ -264,10 +274,7 @@ void MainWindow::onEditMeshTextures() {
     int rc = dlg.exec();
 
     // Model may have changed (textures and/or noise) either way; refresh views.
-    tree_->populate(model_.get());
-    matList_->populate(model_.get());
-    materials_->refresh();
-    viewport_->setModel(model_.get(), &locator_);
+    refreshViews();
 
     if (rc == QDialog::Accepted && (dlg.appliedCount() > 0 || model_->noiseActive())) {
         setDirty(true);
@@ -284,16 +291,54 @@ void MainWindow::onTextureRenamed(const QString& oldName,
         return;
     int n = model_->renameTexture(oldName.toStdString(), newName.toStdString());
     // Tree + viewport hold pointers into the (rebuilt) model; refresh them.
-    tree_->populate(model_.get());
-    matList_->populate(model_.get());
-    materials_->refresh();
-    viewport_->setModel(model_.get(), &locator_);
+    refreshViews();
     if (n > 0)
         setDirty(true);
     statusBar()->showMessage(
         QString("Renamed texture in %1 chunk(s): %2 -> %3")
             .arg(n)
             .arg(oldName, newName));
+}
+
+void MainWindow::onMeshRenamed(int meshIndex, const QString& newName) {
+    if (!model_ || meshIndex < 0 || meshIndex >= int(model_->meshes().size()))
+        return;
+    QString oldName = QString::fromStdString(model_->meshes()[meshIndex].name);
+    std::string err;
+    int n = model_->renameMesh(size_t(meshIndex), newName.toStdString(), &err);
+    refreshViews();
+    if (n == 0) {
+        if (!err.empty())
+            QMessageBox::warning(this, "Rename object",
+                                 QString::fromStdString(err));
+        return;
+    }
+    setDirty(true);
+    materials_->showMesh(meshIndex); // index is stable across the rebuild
+    statusBar()->showMessage(QString("Renamed object in %1 field(s): %2 -> %3")
+                                 .arg(n)
+                                 .arg(oldName, newName));
+}
+
+void MainWindow::onBoneRenamed(int pivotIndex, const QString& newName) {
+    if (!model_)
+        return;
+    const auto& pivots = model_->hierarchy().pivots;
+    if (pivotIndex < 0 || pivotIndex >= int(pivots.size()))
+        return;
+    QString oldName = QString::fromStdString(pivots[pivotIndex].name);
+    std::string err;
+    int n = model_->renameBone(size_t(pivotIndex), newName.toStdString(), &err);
+    refreshViews();
+    if (n == 0) {
+        if (!err.empty())
+            QMessageBox::warning(this, "Rename bone",
+                                 QString::fromStdString(err));
+        return;
+    }
+    setDirty(true);
+    statusBar()->showMessage(
+        QString("Renamed bone #%1: %2 -> %3").arg(pivotIndex).arg(oldName, newName));
 }
 
 } // namespace gui

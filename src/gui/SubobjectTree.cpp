@@ -1,18 +1,57 @@
 #include "SubobjectTree.h"
 
+#include <QKeySequence>
+#include <QMenu>
+
 namespace gui {
+
+// Roles marking a row as renameable. Qt::UserRole already carries the mesh
+// index used for selection (it is set on the material/texture child rows too),
+// so the rename data lives in its own roles.
+static constexpr int kKindRole = Qt::UserRole + 1;  // kKindMesh / kKindBone
+static constexpr int kIndexRole = Qt::UserRole + 2; // mesh or pivot index
+static constexpr int kOrigRole = Qt::UserRole + 3;  // name before the edit
+
+static constexpr int kKindMesh = 0;
+static constexpr int kKindBone = 1;
 
 SubobjectTree::SubobjectTree(QWidget* parent) : QTreeWidget(parent) {
     setHeaderLabels({"Subobject / Material / Texture", "Detail"});
     setColumnWidth(0, 240);
+    setEditTriggers(QAbstractItemView::DoubleClicked |
+                    QAbstractItemView::EditKeyPressed);
+    setContextMenuPolicy(Qt::CustomContextMenu);
     connect(this, &QTreeWidget::currentItemChanged, this,
             &SubobjectTree::onCurrentChanged);
+    connect(this, &QTreeWidget::itemChanged, this,
+            &SubobjectTree::onItemChanged);
+    connect(this, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) {
+                QTreeWidgetItem* item = itemAt(pos);
+                if (!item || !item->data(0, kKindRole).isValid())
+                    return;
+                QMenu menu(this);
+                bool bone = item->data(0, kKindRole).toInt() == kKindBone;
+                menu.addAction(bone ? "Rename bone…" : "Rename object…", this,
+                               &SubobjectTree::renameCurrentItem);
+                setCurrentItem(item);
+                menu.exec(viewport()->mapToGlobal(pos));
+            });
+}
+
+void SubobjectTree::renameCurrentItem() {
+    if (QTreeWidgetItem* it = currentItem())
+        if (it->data(0, kKindRole).isValid())
+            editItem(it, 0);
 }
 
 void SubobjectTree::populate(const w3d::W3dModel* model) {
+    loading_ = true;
     clear();
-    if (!model)
+    if (!model) {
+        loading_ = false;
         return;
+    }
 
     // Skeleton / hierarchy summary. For a skin (SKN) model the skeleton lives
     // in a separate file, referenced by name; for a skeleton (SKL) file the
@@ -25,12 +64,22 @@ void SubobjectTree::populate(const w3d::W3dModel* model) {
                                  .arg(QString::fromStdString(hier.name)));
             skel->setText(1, QString("%1 bones (in this file)")
                                  .arg(hier.pivots.size()));
-            for (const auto& p : hier.pivots) {
-                auto* b = new QTreeWidgetItem(skel);
-                b->setText(0, QString::fromStdString(p.name));
-                b->setText(1, p.parentIdx == 0xffffffffu
-                                  ? "root"
-                                  : QString("parent #%1").arg(p.parentIdx));
+            for (int b = 0; b < int(hier.pivots.size()); ++b) {
+                const auto& p = hier.pivots[b];
+                auto* item = new QTreeWidgetItem(skel);
+                QString name = QString::fromStdString(p.name);
+                item->setText(0, name);
+                item->setText(1, p.parentIdx == 0xffffffffu
+                                     ? "root"
+                                     : QString("parent #%1").arg(p.parentIdx));
+                item->setData(0, kKindRole, kKindBone);
+                item->setData(0, kIndexRole, b);
+                item->setData(0, kOrigRole, name);
+                item->setFlags(item->flags() | Qt::ItemIsEditable);
+                item->setToolTip(0, "Double-click or F2 to rename this bone. "
+                                    "Meshes, skin weights and animations "
+                                    "reference bones by index, so they follow "
+                                    "the rename.");
             }
         } else if (!model->hlodHierarchyName().empty()) {
             skel->setText(
@@ -44,11 +93,19 @@ void SubobjectTree::populate(const w3d::W3dModel* model) {
     for (int i = 0; i < int(meshes.size()); ++i) {
         const auto& m = meshes[i];
         auto* meshItem = new QTreeWidgetItem(this);
-        meshItem->setText(0, QString::fromStdString(m.name));
+        QString name = QString::fromStdString(m.name);
+        meshItem->setText(0, name);
         meshItem->setText(1, QString("%1 tris, %2 verts")
                                  .arg(m.numTris)
                                  .arg(m.numVerts));
-        meshItem->setData(0, Qt::UserRole, i); // mesh index
+        meshItem->setData(0, Qt::UserRole, i); // mesh index (selection)
+        meshItem->setData(0, kKindRole, kKindMesh);
+        meshItem->setData(0, kIndexRole, i);
+        meshItem->setData(0, kOrigRole, name);
+        meshItem->setFlags(meshItem->flags() | Qt::ItemIsEditable);
+        meshItem->setToolTip(0, "Double-click or F2 to rename this object. The "
+                                "HLOD sub-object entry is updated too, so the "
+                                "mesh keeps its bone attachment.");
 
         if (!m.materialNames.empty()) {
             auto* matGroup = new QTreeWidgetItem(meshItem);
@@ -70,6 +127,7 @@ void SubobjectTree::populate(const w3d::W3dModel* model) {
         }
     }
     expandAll();
+    loading_ = false;
 }
 
 void SubobjectTree::onCurrentChanged(QTreeWidgetItem* cur, QTreeWidgetItem*) {
@@ -78,6 +136,31 @@ void SubobjectTree::onCurrentChanged(QTreeWidgetItem* cur, QTreeWidgetItem*) {
     QVariant v = cur->data(0, Qt::UserRole);
     if (v.isValid())
         emit meshSelected(v.toInt());
+}
+
+void SubobjectTree::onItemChanged(QTreeWidgetItem* item, int column) {
+    if (loading_ || column != 0 || !item)
+        return;
+    QVariant kind = item->data(0, kKindRole);
+    if (!kind.isValid())
+        return; // not a renameable row
+    QString oldName = item->data(0, kOrigRole).toString();
+    QString newName = item->text(0).trimmed();
+    if (newName.isEmpty() || newName == oldName) {
+        if (newName != oldName) { // reverting an emptied edit
+            loading_ = true;
+            item->setText(0, oldName);
+            loading_ = false;
+        }
+        return;
+    }
+    // The controller re-populates the tree from the model afterwards, so the
+    // row is refreshed (or reverted) from the authoritative state either way.
+    int index = item->data(0, kIndexRole).toInt();
+    if (kind.toInt() == kKindBone)
+        emit boneRenamed(index, newName);
+    else
+        emit meshRenamed(index, newName);
 }
 
 } // namespace gui

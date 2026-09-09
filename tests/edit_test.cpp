@@ -118,8 +118,126 @@ int main(int argc, char** argv) {
               << " structurallyValid=" << clean2 << "\n";
     fs::remove(tmp2);
 
+    // --- object (mesh) + bone rename round-trip -------------------------
+    // Both must survive save/reload AND keep every cross-reference intact:
+    //  - a mesh is bound to its bone through the HLOD sub-object entry, whose
+    //    name is "Container.Mesh" -> renaming the mesh must rewrite it too, or
+    //    the mesh detaches and renders at the origin.
+    //  - a bone is referenced only by index (HLOD sub-objects, skin vertex
+    //    influences, animation channels), so a bone rename must not move any
+    //    mesh.
+    W3dModel m4;
+    if (!m4.load(in, &err)) { std::cerr << "reload for obj rename failed\n"; return 1; }
+
+    // Record every mesh's bone binding before we touch anything.
+    std::vector<int> bonesBefore;
+    for (const auto& mesh : m4.meshes())
+        bonesBefore.push_back(m4.meshBoneIndex(mesh));
+
+    bool meshRenameOk = true, meshRejectOk = true, boneRenameOk = true;
+    std::string oldMesh, newMesh = "RENAMEDOBJ", meshContainer;
+    if (!m4.meshes().empty()) {
+        oldMesh = m4.meshes()[0].name;
+        meshContainer = m4.meshes()[0].containerName;
+
+        // Rejections must leave the model untouched.
+        std::string rej;
+        meshRejectOk =
+            m4.renameMesh(0, "THIS_NAME_IS_WAY_TOO_LONG", &rej) == 0 && !rej.empty();
+        meshRejectOk &= m4.renameMesh(0, "HAS.DOT", &rej) == 0 && !rej.empty();
+        meshRejectOk &= m4.renameMesh(0, "", &rej) == 0 && !rej.empty();
+        if (m4.meshes().size() > 1) // duplicate name in the same container
+            meshRejectOk &= m4.renameMesh(0, m4.meshes()[1].name, &rej) == 0 &&
+                            !rej.empty();
+        meshRejectOk &= (m4.meshes()[0].name == oldMesh);
+
+        std::string merr;
+        int mf = m4.renameMesh(0, newMesh, &merr);
+        std::cout << "renameMesh " << oldMesh << " -> " << newMesh << ": " << mf
+                  << " fields changed\n";
+        meshRenameOk = (mf > 0) && merr.empty();
+    }
+
+    // Rename a non-root bone, if this file carries its own skeleton.
+    std::string oldBone, newBone = "RENAMEDBONE";
+    size_t boneIdx = m4.hierarchy().pivots.size() > 1 ? 1 : 0;
+    if (m4.hierarchy().present && !m4.hierarchy().pivots.empty()) {
+        oldBone = m4.hierarchy().pivots[boneIdx].name;
+        std::string berr;
+        boneRenameOk = m4.renameBone(boneIdx, newBone, &berr) == 1 && berr.empty();
+        // A duplicate bone name must be refused.
+        if (m4.hierarchy().pivots.size() > 1) {
+            std::string dup;
+            size_t other = (boneIdx == 0) ? 1 : 0;
+            boneRenameOk &= m4.renameBone(other, newBone, &dup) == 0 && !dup.empty();
+        }
+        std::cout << "renameBone " << oldBone << " -> " << newBone << ": ok="
+                  << boneRenameOk << "\n";
+    } else {
+        // Skin model: bones live in the external *_SKL, so this must be refused
+        // with an explanation rather than silently doing nothing.
+        std::string berr;
+        boneRenameOk = m4.renameBone(0, newBone, &berr) == 0 && !berr.empty();
+        std::cout << "renameBone on skin (no in-file skeleton) refused: "
+                  << berr << "\n";
+    }
+
+    // Save As also rewrites the internal model name; do it here so the test
+    // covers the real export path (object rename + model rename together).
+    std::string combErr;
+    m4.renameModel("RENAMEDOBJM", &combErr);
+
+    fs::path tmp3 = fs::temp_directory_path() / "w3dedit_objrename_test.w3d";
+    if (!m4.saveAs(tmp3.string(), &err)) { std::cerr << "save3 failed\n"; return 1; }
+    W3dModel m5;
+    if (!m5.load(tmp3.string(), &err)) { std::cerr << "reload3 failed\n"; return 1; }
+
+    // Mesh name present, old name gone, bone binding unchanged for every mesh.
+    bool meshNameOk = true, bindingOk = (m5.meshes().size() == bonesBefore.size());
+    if (!oldMesh.empty()) {
+        meshNameOk = false;
+        for (const auto& mesh : m5.meshes()) {
+            if (mesh.name == newMesh) meshNameOk = true;
+            if (mesh.name == oldMesh) meshNameOk = false;
+        }
+    }
+    for (size_t i = 0; i < m5.meshes().size() && i < bonesBefore.size(); ++i)
+        if (m5.meshBoneIndex(m5.meshes()[i]) != bonesBefore[i]) bindingOk = false;
+
+    // The HLOD sub-object entry must carry the new mesh name (and no stale one).
+    bool subObjMeshOk = true;
+    if (!oldMesh.empty() && !m5.subObjects().empty()) {
+        bool sawNew = false;
+        for (const auto& so : m5.subObjects()) {
+            std::string part = so.name;
+            auto d = part.find('.');
+            if (d != std::string::npos) part = part.substr(d + 1);
+            if (part == newMesh) sawNew = true;
+            if (part == oldMesh) subObjMeshOk = false;
+        }
+        subObjMeshOk = subObjMeshOk && sawNew;
+    }
+
+    bool boneNameOk = true;
+    if (!oldBone.empty()) {
+        boneNameOk = (m5.hierarchy().pivots.size() > boneIdx) &&
+                     (m5.hierarchy().pivots[boneIdx].name == newBone);
+        for (const auto& p : m5.hierarchy().pivots)
+            if (p.name == oldBone) boneNameOk = false;
+    }
+    bool clean3 = roundtripsClean(tmp3.string());
+    std::cout << "obj/bone rename: meshNameOk=" << meshNameOk
+              << " subObjMeshOk=" << subObjMeshOk
+              << " bindingOk=" << bindingOk
+              << " boneNameOk=" << boneNameOk
+              << " rejectsBadNames=" << meshRejectOk
+              << " structurallyValid=" << clean3 << "\n";
+    fs::remove(tmp3);
+
     bool ok = hasNew && !hasOld && clean && fields > 0 && nameOk && subObjOk &&
-              skelLinkOk && noStaleRefs && clean2;
+              skelLinkOk && noStaleRefs && clean2 &&
+              meshRenameOk && meshRejectOk && boneRenameOk && meshNameOk &&
+              subObjMeshOk && bindingOk && boneNameOk && clean3;
     std::cout << (ok ? "EDIT TEST OK" : "EDIT TEST FAIL") << "\n";
     return ok ? 0 : 1;
 }

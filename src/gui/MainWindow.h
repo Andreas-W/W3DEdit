@@ -33,10 +33,13 @@ private slots:
     void onOptions();
     void onEditMeshTextures();
     void onTextureRenamed(const QString& oldName, const QString& newName);
+    void onMeshRenamed(int meshIndex, const QString& newName);
+    void onBoneRenamed(int pivotIndex, const QString& newName);
     void selectMeshByName(const QString& meshName);
 
 private:
     void applyTextureFolders();
+    void refreshViews(); // re-populate every view from the (rebuilt) model
     void setDirty(bool dirty);
     bool confirmDiscardChanges(); // true => ok to proceed (saved/discarded)
 

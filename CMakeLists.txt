@@ -36,6 +36,12 @@ add_test(NAME edit_fidelity
 # Skin model: rename must preserve the external skeleton (HLOD HierarchyName).
 add_test(NAME edit_fidelity_skin
          COMMAND edit_test "${CMAKE_SOURCE_DIR}/Data/AIRNGR_SKN.w3d")
+# Skeleton file: bone rename must stick without disturbing the pivot structure
+# (a *_SKL has no textures, so edit_test cannot cover it).
+add_test(NAME bone_rename_skeleton
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AIRNGR_SKL.W3D" --renamebone)
+add_test(NAME bone_rename_hierarchy
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D" --renamebone)
 
 # --- GUI application (Qt6) ----------------------------------------------------
 option(W3DEDIT_BUILD_GUI "Build the Qt GUI application" ON)

@@ -116,6 +116,25 @@ public:
     // set (but other fields still update). Returns number of fields rewritten.
     int renameModel(const std::string& newBase, std::string* error = nullptr);
 
+    // Rename one mesh / sub-object (index into meshes()). Rewrites
+    // MESH_HEADER3.MeshName and every name that refers to it: the
+    // HLOD_SUB_OBJECT entries ("Container.Mesh", or bare "Mesh") in the LOD /
+    // aggregate / proxy arrays. All other references (bone index, material and
+    // texture ids) are numeric, so the mesh keeps its bone attachment and
+    // materials. Name fields are char[16] => 15 chars max, and '.' is the
+    // container separator so it is rejected. Returns the number of fields
+    // rewritten; 0 with *error set if the new name was rejected.
+    int renameMesh(size_t meshIndex, const std::string& newName,
+                   std::string* error = nullptr);
+
+    // Rename one bone / pivot (index into hierarchy().pivots). The PIVOTS
+    // array is the only place a bone name is stored: HLOD sub-objects, vertex
+    // influences (skins) and animation channels all address bones by index, so
+    // attachments, skinning and animations are unaffected. char[16] => 15
+    // chars max. Returns fields rewritten; 0 with *error set on rejection.
+    int renameBone(size_t pivotIndex, const std::string& newName,
+                   std::string* error = nullptr);
+
     // Bind-pose model matrix for a mesh, resolved through HLOD->bone->pivot.
     std::array<float, 16> meshWorldMatrix(const Mesh& mesh) const;
     // Bone/pivot index a mesh is attached to, or -1 if none.

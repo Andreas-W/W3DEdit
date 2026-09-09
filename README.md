@@ -3,7 +3,7 @@
 C++ GUI editor for Westwood **.W3D** model files (Command & Conquer Generals /
 Zero Hour). Reads and writes W3D with byte-faithful round-trip, shows the model
 in a textured 3D view, lists subobjects with their materials/textures, lets you
-rename textures, and saves under a new name.
+rename textures, objects and bones, and saves under a new name.
 
 ## Features
 
@@ -20,6 +20,18 @@ rename textures, and saves under a new name.
   use it. Texture names in the *Materials* tab are **double-click editable**
   (renames that texture everywhere in the model), and double-clicking an object
   jumps to it in the *Subobjects* tab.
+- **Renaming objects and bones**: in the *Subobjects* tab, a mesh row or a bone
+  row is renamed in place (double-click, **F2**, or right-click → *Rename*).
+  Renaming a mesh also rewrites the `HLOD_SUB_OBJECT` entry that names it
+  (`Container.Mesh`), so the object keeps its bone attachment, materials and
+  textures — everything else references it numerically. Renaming a bone touches
+  only the `PIVOTS` name: meshes, skin vertex influences and animation channels
+  address bones by *index*, so nothing detaches or moves. Names are validated
+  against the W3D format: max 15 characters (`char[16]`), no `.` (it separates
+  container from object name), and no duplicates within the same container /
+  skeleton — a rejected rename reverts with an explanation and never touches the
+  file. Bones can only be renamed in the file that owns them (an in-file
+  skeleton or a `*_SKL`); a `*_SKN` shows its skeleton as an external reference.
 - **Material/texture panel**: editable texture names; shows the **pass/stage**
   each texture is used in, whether it resolved to a file on disk, and the path.
 - **Quality of life**: remembers the last open/save folders; warns about unsaved
@@ -96,8 +108,16 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 - `roundtrip` — every `.W3D` in `Data/` re-serializes byte-identical.
-- `edit_fidelity` — rename a texture (different length), save, reload; the new
-  name is present, the old is gone, and the output is structurally valid.
+- `edit_fidelity` — rename a texture (different length), the internal model
+  name, a mesh and a bone; save, reload; the new names are present, the old ones
+  are gone, every mesh keeps the same bone binding (`meshBoneIndex`), the HLOD
+  sub-object entries carry the new mesh name, invalid names (too long, dotted,
+  empty, duplicate) are refused without modifying the model, and the output is
+  structurally valid. Runs against both a vehicle and a `*_SKN` skin.
+- `bone_rename_skeleton` / `bone_rename_hierarchy` — `w3dtool <file>
+  --renamebone`: rename a bone, save, reload; the name stuck, the pivot count,
+  parent indices and translations are untouched, and bad names are refused.
+  Covers `*_SKL` skeleton files, which carry no textures for `edit_test`.
 
 ## Notes
 

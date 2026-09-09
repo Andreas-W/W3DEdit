@@ -3,6 +3,7 @@
 //   w3dtool in.w3d out.w3d            # no-edit save (should be byte-identical)
 //   w3dtool in.w3d out.w3d NEWNAME    # rename internal model name, then save
 //   w3dtool in.w3d out.w3d - OLD NEW  # rename a texture (NEWNAME='-' skips)
+//   w3dtool in.w3d --renamebone       # self-test: bone rename round-trip
 #include "TextureLocator.h"
 #include "W3dModel.h"
 #include <algorithm>
@@ -119,6 +120,60 @@ int main(int argc, char** argv) {
         std::string csv = (argc >= 6) ? argv[5] : "";
         suffixDryRun(m, argv[3], csv, std::string(argv[4]) != "0");
         return 0;
+    }
+
+    // w3dtool in.w3d --renamebone  -> self-test: rename a bone, save, reload and
+    // verify the name stuck while every index-based reference survived. Works on
+    // skeleton (*_SKL) files, which carry no textures for edit_test to chew on.
+    if (argc >= 3 && std::string(argv[2]) == "--renamebone") {
+        const auto& pivots = m.hierarchy().pivots;
+        if (!m.hierarchy().present || pivots.empty()) {
+            std::cerr << "no in-file skeleton\n";
+            return 1;
+        }
+        size_t idx = pivots.size() > 1 ? 1 : 0;
+        std::string oldName = pivots[idx].name;
+        // Snapshot the skeleton's structure: renaming must touch names only.
+        std::vector<w3d::uint32> parentsBefore;
+        std::vector<std::array<float, 3>> transBefore;
+        for (const auto& p : pivots) {
+            parentsBefore.push_back(p.parentIdx);
+            transBefore.push_back({p.translation.X, p.translation.Y, p.translation.Z});
+        }
+
+        std::string berr;
+        int n = m.renameBone(idx, "TESTBONE", &berr);
+        std::cout << "renameBone[" << idx << "] " << oldName << " -> TESTBONE: "
+                  << n << (berr.empty() ? "" : " (" + berr + ")") << "\n";
+
+        // Bad names must be refused without changing anything.
+        std::string rej;
+        bool rejects = m.renameBone(idx, "WAY_TOO_LONG_BONE_NAME", &rej) == 0 && !rej.empty();
+        rejects = rejects && m.renameBone(idx, "", &rej) == 0;
+        rejects = rejects && m.renameBone(idx, "HAS.DOT", &rej) == 0;
+        if (pivots.size() > 1) // duplicate of another bone
+            rejects = rejects &&
+                      m.renameBone(idx == 0 ? 1 : 0, "TESTBONE", &rej) == 0;
+
+        m.saveAs("__bone_tmp.w3d", nullptr);
+        w3d::W3dModel r;
+        if (!r.load("__bone_tmp.w3d", &err)) { std::cerr << "reload: " << err << "\n"; return 1; }
+        std::remove("__bone_tmp.w3d");
+
+        const auto& after = r.hierarchy().pivots;
+        bool nameOk = after.size() > idx && after[idx].name == "TESTBONE";
+        for (const auto& p : after)
+            if (p.name == oldName) nameOk = false;
+        bool structOk = after.size() == parentsBefore.size();
+        for (size_t i = 0; i < after.size() && structOk; ++i)
+            structOk = after[i].parentIdx == parentsBefore[i] &&
+                       after[i].translation.X == transBefore[i][0] &&
+                       after[i].translation.Y == transBefore[i][1] &&
+                       after[i].translation.Z == transBefore[i][2];
+        std::cout << "bones=" << after.size() << " nameOk=" << nameOk
+                  << " skeletonStructureIntact=" << structOk
+                  << " rejectsBadNames=" << rejects << "\n";
+        return (nameOk && structOk && rejects) ? 0 : 1;
     }
 
     // w3dtool in.w3d --info  -> dump per-mesh texture/pass usage + material list

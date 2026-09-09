@@ -542,6 +542,178 @@ int W3dModel::renameModel(const std::string& newBaseIn, std::string* error) {
 }
 
 namespace {
+
+// Defined below: locates the PIVOTS (0x102) leaf inside the HIERARCHY chunk.
+W3dChunk* findPivotsChunk(std::vector<W3dChunk>& chunks);
+
+// Validate a name destined for a char[16] W3D name field. Returns false and
+// fills *error when it cannot be stored verbatim.
+bool validName(const std::string& s, const char* what, std::string* error) {
+    if (s.empty()) {
+        if (error) *error = std::string(what) + " name must not be empty";
+        return false;
+    }
+    if (s.size() > 15) {
+        if (error)
+            *error = std::string(what) + " names are limited to 15 characters "
+                     "(W3D char[16] field); \"" + s + "\" has " +
+                     std::to_string(s.size());
+        return false;
+    }
+    if (s.find('.') != std::string::npos) {
+        if (error)
+            *error = std::string(what) +
+                     " names must not contain '.' (it separates the container "
+                     "name from the object name)";
+        return false;
+    }
+    for (unsigned char c : s)
+        if (c < 0x20 || c == 0x7f) {
+            if (error)
+                *error = std::string(what) + " name contains a control character";
+            return false;
+        }
+    return true;
+}
+
+// Split a "Container.Part" sub-object name. Without a '.' the whole string is
+// the part and the container is empty.
+void splitQualified(const std::string& full, std::string& container,
+                    std::string& part) {
+    auto dot = full.find('.');
+    if (dot == std::string::npos) {
+        container.clear();
+        part = full;
+    } else {
+        container = full.substr(0, dot);
+        part = full.substr(dot + 1);
+    }
+}
+
+} // namespace
+
+int W3dModel::renameMesh(size_t meshIndex, const std::string& newName,
+                         std::string* error) {
+    if (error) error->clear();
+    if (meshIndex >= meshes_.size()) {
+        if (error) *error = "mesh index out of range";
+        return 0;
+    }
+    if (!validName(newName, "Mesh", error))
+        return 0;
+
+    const std::string oldName = meshes_[meshIndex].name;
+    const std::string container = meshes_[meshIndex].containerName;
+    if (iequals(oldName, newName))
+        return 0;
+
+    // Two meshes in the same container may not share a name: the HLOD
+    // sub-object entries are matched by "Container.Mesh", so a duplicate would
+    // make both entries point at the same object.
+    for (size_t i = 0; i < meshes_.size(); ++i) {
+        if (i == meshIndex) continue;
+        if (iequals(meshes_[i].name, newName) &&
+            iequals(meshes_[i].containerName, container)) {
+            if (error)
+                *error = "another mesh in this model is already named \"" +
+                         meshes_[i].name + "\"";
+            return 0;
+        }
+    }
+    // "Container.NewName" must fit the char[32] sub-object name field.
+    if (!container.empty() && container.size() + 1 + newName.size() > 31) {
+        if (error)
+            *error = "\"" + container + "." + newName +
+                     "\" is too long for the 32-byte sub-object name field";
+        return 0;
+    }
+
+    int changed = 0;
+    std::vector<W3dChunk*> stack;
+    for (auto& c : chunks_)
+        stack.push_back(&c);
+    while (!stack.empty()) {
+        W3dChunk* c = stack.back();
+        stack.pop_back();
+        auto& d = c->data;
+        switch (c->id) {
+        case W3D_CHUNK_MESH_HEADER3:
+            // Version(4), Attributes(4), MeshName[16]@8, ContainerName[16]@24.
+            // Match on both so same-named meshes in other containers are left
+            // alone.
+            if (iequals(readFixed(d, 8, 16), oldName) &&
+                iequals(readFixed(d, 24, 16), container) &&
+                writeFixed(d, 8, 16, newName))
+                ++changed;
+            break;
+        case W3D_CHUNK_HLOD_SUB_OBJECT: {
+            // BoneIndex(4), Name[32]@4 — "Container.Mesh" (or a bare mesh
+            // name). Same layout in the LOD, aggregate and proxy arrays.
+            std::string cn, part;
+            splitQualified(readFixed(d, 4, 32), cn, part);
+            // Match the qualified form, and the unqualified one an exporter may
+            // emit (meshBoneIndex() resolves both).
+            if (!iequals(part, oldName) ||
+                (!cn.empty() && !iequals(cn, container)))
+                break;
+            std::string replaced = cn.empty() ? newName : cn + "." + newName;
+            if (writeFixed(d, 4, 32, replaced))
+                ++changed;
+            break;
+        }
+        default:
+            break;
+        }
+        for (auto& ch : c->children)
+            stack.push_back(&ch);
+    }
+
+    if (changed)
+        rebuild(); // refresh typed views + chunk pointers
+    return changed;
+}
+
+int W3dModel::renameBone(size_t pivotIndex, const std::string& newName,
+                         std::string* error) {
+    if (error) error->clear();
+    if (!hierarchy_.present || pivotIndex >= hierarchy_.pivots.size()) {
+        if (error)
+            *error = hierarchy_.present ? "bone index out of range"
+                                        : "this model has no in-file skeleton "
+                                          "(its bones live in the *_SKL file)";
+        return 0;
+    }
+    if (!validName(newName, "Bone", error))
+        return 0;
+
+    const std::string oldName = hierarchy_.pivots[pivotIndex].name;
+    if (iequals(oldName, newName))
+        return 0;
+    // Bone names address pivots in the game's INI/script layer, so keep them
+    // unique inside the skeleton.
+    for (size_t i = 0; i < hierarchy_.pivots.size(); ++i)
+        if (i != pivotIndex && iequals(hierarchy_.pivots[i].name, newName)) {
+            if (error)
+                *error = "another bone is already named \"" +
+                         hierarchy_.pivots[i].name + "\"";
+            return 0;
+        }
+
+    W3dChunk* pv = findPivotsChunk(chunks_);
+    if (!pv) {
+        if (error) *error = "PIVOTS chunk not found";
+        return 0;
+    }
+    const size_t off = pivotIndex * sizeof(W3dPivotStruct); // Name[16] @ +0
+    if (!writeFixed(pv->data, off, W3D_NAME_LEN, newName)) {
+        if (error) *error = "PIVOTS chunk is truncated";
+        return 0;
+    }
+    rebuild();
+    return 1;
+}
+
+namespace {
 // Locate the PIVOTS (0x102) leaf inside the HIERARCHY chunk.
 W3dChunk* findPivotsChunk(std::vector<W3dChunk>& chunks) {
     for (auto& top : chunks)
