@@ -32,18 +32,19 @@ public:
     int appliedCount() const { return appliedCount_; }
 
 signals:
-    // Model geometry changed live (noise preview); refresh the 3D view.
+    // Model geometry changed live (filter preview); refresh the 3D view.
     void previewChanged();
 
 public slots:
-    void reject() override; // revert live noise preview before closing
+    void reject() override; // revert live filter preview before closing
 
 private slots:
     void recomputeSchedule();
     void onSavePreset();
     void onLoadPreset();
     void onApply();
-    void onNoiseChanged();
+    void onFilterChanged();
+    void onTexPreviewToggled(bool on);
 
 private:
     struct Replacement {
@@ -52,6 +53,16 @@ private:
     };
 
     void refreshPresetList();
+    void applyTexPreview();  // live-apply scheduled texture renames to the model
+    void revertTexPreview(); // undo a live texture-rename preview
+    // Read filter parameters from the GUI widgets.
+    w3d::W3dModel::NoiseParams  guiNoise() const;
+    w3d::W3dModel::SquishParams guiSquish() const;
+    // Populate the GUI widgets from filter parameters. Takes copies on purpose:
+    // setting widget values fires onFilterChanged, which rewrites the model's
+    // lastNoise_/lastSquish_ — a by-reference arg would alias and get clobbered.
+    void setFilterGui(w3d::W3dModel::NoiseParams n,
+                      w3d::W3dModel::SquishParams s);
     static QString presetDir();
 
     w3d::W3dModel*             model_;
@@ -60,6 +71,7 @@ private:
     QComboBox*   presetCombo_ = nullptr;
     QLineEdit*   suffixEdit_ = nullptr;
     QCheckBox*   replaceCurrentSuffix_ = nullptr;
+    QCheckBox*   texPreview_ = nullptr; // live-preview replacements in the 3D view
     QListWidget* scheduleList_ = nullptr;
 
     // Mesh Filters > Noise
@@ -75,7 +87,15 @@ private:
     QDoubleSpinBox* taperEndZ_ = nullptr;
     QDoubleSpinBox* taperAmount_ = nullptr;
 
+    // Mesh Filters > Squish (applied after noise)
+    QGroupBox*      squishGroup_ = nullptr; // checkable: enables the squish filter
+    QDoubleSpinBox* squishXY_ = nullptr;
+    QDoubleSpinBox* squishZ_ = nullptr;
+    QComboBox*      squishCurve_ = nullptr; // Linear / Exp / Log
+
     std::vector<Replacement> schedule_;
+    std::vector<Replacement> appliedPreview_; // renames currently live in the model
+    bool texPreviewActive_ = false;
     int appliedCount_ = 0;
 };
 

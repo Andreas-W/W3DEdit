@@ -1,0 +1,29 @@
+{
+    "appendSuffix": false,
+    "baseName": "NBTeslaCoil_a",
+    "entries": [
+        {
+            "preset": "DAMAGED",
+            "suffix": "d"
+        },
+        {
+            "preset": "REALLYDAMAGED",
+            "suffix": "e"
+        },
+        {
+            "preset": "SNOW",
+            "suffix": "s"
+        },
+        {
+            "preset": "DAMAGED_SNOW",
+            "suffix": "ds"
+        },
+        {
+            "preset": "REALLYDAMAGED_SNOW",
+            "suffix": "es"
+        }
+    ],
+    "outputFolder": "C:/Work/Generals/W3DEdit/Data/Out",
+    "overwrite": false,
+    "seedOverride": ""
+}

@@ -1,0 +1,23 @@
+{
+    "noise": {
+        "dispX": 2,
+        "dispY": 2,
+        "dispZ": 2,
+        "enabled": true,
+        "normalized": false,
+        "scale": 10,
+        "seed": 123456,
+        "taperAmount": 0,
+        "taperEndZ": 10,
+        "taperStartZ": 2,
+        "taperZ": true
+    },
+    "replaceCurrentSuffix": false,
+    "squish": {
+        "curve": 0,
+        "enabled": true,
+        "xyAmount": 0.8999999761581421,
+        "zAmount": 0.8999999761581421
+    },
+    "suffixes": "d"
+}

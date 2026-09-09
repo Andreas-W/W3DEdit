@@ -57,6 +57,8 @@ if(W3DEDIT_BUILD_GUI)
             src/gui/MaterialPanel.cpp
             src/gui/MaterialListWidget.cpp
             src/gui/EditMeshTexturesDialog.cpp
+            src/gui/EditPreset.cpp
+            src/gui/BatchExportDialog.cpp
             src/gui/OptionsDialog.cpp
             src/gui/TextureDecoder.cpp
         )

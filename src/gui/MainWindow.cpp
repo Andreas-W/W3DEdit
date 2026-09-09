@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "BatchExportDialog.h"
 #include "EditMeshTexturesDialog.h"
 #include "MaterialListWidget.h"
 #include "MaterialPanel.h"
@@ -54,6 +55,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction("Edit Mesh/Textures…", this,
                          &MainWindow::onEditMeshTextures);
+    toolsMenu->addAction("Batch Export…", this, &MainWindow::onBatchExport);
 
     connect(tree_, &SubobjectTree::meshSelected, materials_,
             &MaterialPanel::showMesh);
@@ -276,13 +278,22 @@ void MainWindow::onEditMeshTextures() {
     // Model may have changed (textures and/or noise) either way; refresh views.
     refreshViews();
 
-    if (rc == QDialog::Accepted && (dlg.appliedCount() > 0 || model_->noiseActive())) {
+    if (rc == QDialog::Accepted && (dlg.appliedCount() > 0 || model_->filtersActive())) {
         setDirty(true);
         statusBar()->showMessage(
-            QString("Edit Mesh/Textures applied (textures: %1 chunk(s), noise: %2)")
+            QString("Edit Mesh/Textures applied (textures: %1 chunk(s), filters: %2)")
                 .arg(dlg.appliedCount())
-                .arg(model_->noiseActive() ? "on" : "off"));
+                .arg(model_->filtersActive() ? "on" : "off"));
     }
+}
+
+void MainWindow::onBatchExport() {
+    if (!model_) {
+        QMessageBox::information(this, "Batch Export", "No model loaded.");
+        return;
+    }
+    BatchExportDialog dlg(model_.get(), &locator_, this);
+    dlg.exec();
 }
 
 void MainWindow::onTextureRenamed(const QString& oldName,

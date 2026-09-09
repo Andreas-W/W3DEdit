@@ -1,5 +1,7 @@
 #include "EditMeshTexturesDialog.h"
 
+#include "EditPreset.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -50,6 +52,8 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     replaceCurrentSuffix_ =
         new QCheckBox("Replace current suffix", replBox);
     replCol->addWidget(replaceCurrentSuffix_);
+    texPreview_ = new QCheckBox("Preview replacements in 3D view", replBox);
+    replCol->addWidget(texPreview_);
     replCol->addWidget(new QLabel("Scheduled replacements:", replBox));
     scheduleList_ = new QListWidget(replBox);
     replCol->addWidget(scheduleList_, 1);
@@ -107,6 +111,9 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     taperStartZ_ = mkSpin(-100000.0, 100000.0, 0.0);
     taperEndZ_ = mkSpin(-100000.0, 100000.0, 1.0);
     taperAmount_ = mkSpin(-100000.0, 100000.0, 0.0);
+    taperStartZ_->setSingleStep(0.1);
+    taperEndZ_->setSingleStep(0.1);
+    taperAmount_->setSingleStep(0.1);
     auto* r3 = new QHBoxLayout();
     r3->addWidget(new QLabel("Start", noiseGroup_));  r3->addWidget(taperStartZ_);
     r3->addWidget(new QLabel("End", noiseGroup_));    r3->addWidget(taperEndZ_);
@@ -115,6 +122,39 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     nv->addLayout(r3);
 
     filterCol->addWidget(noiseGroup_);
+
+    // Squish filter: global Z stretch + height-faded XY scale (after noise).
+    squishGroup_ = new QGroupBox("Squish", filterBox);
+    squishGroup_->setCheckable(true);
+    squishGroup_->setChecked(false);
+    auto* sv = new QVBoxLayout(squishGroup_);
+    sv->setContentsMargins(8, 4, 8, 4);
+    sv->setSpacing(4);
+
+    auto mkSquishSpin = [&](double def) {
+        auto* s = new QDoubleSpinBox(squishGroup_);
+        s->setRange(0.001, 100000.0); s->setDecimals(3); s->setValue(def);
+        s->setSingleStep(0.1);
+        s->setMaximumWidth(80);
+        return s;
+    };
+    squishXY_ = mkSquishSpin(1.0);
+    squishZ_ = mkSquishSpin(1.0);
+    auto* s1 = new QHBoxLayout();
+    s1->addWidget(new QLabel("XY Amount", squishGroup_)); s1->addWidget(squishXY_);
+    s1->addSpacing(8);
+    s1->addWidget(new QLabel("Z Amount", squishGroup_));  s1->addWidget(squishZ_);
+    s1->addStretch();
+    sv->addLayout(s1);
+
+    squishCurve_ = new QComboBox(squishGroup_);
+    squishCurve_->addItems({"Linear", "Exp", "Log"});
+    auto* s2 = new QHBoxLayout();
+    s2->addWidget(new QLabel("Falloff", squishGroup_)); s2->addWidget(squishCurve_);
+    s2->addStretch();
+    sv->addLayout(s2);
+
+    filterCol->addWidget(squishGroup_);
     root->addWidget(filterBox);
 
     // --- bottom buttons ---
@@ -131,6 +171,8 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
             &EditMeshTexturesDialog::recomputeSchedule);
     connect(replaceCurrentSuffix_, &QCheckBox::toggled, this,
             &EditMeshTexturesDialog::recomputeSchedule);
+    connect(texPreview_, &QCheckBox::toggled, this,
+            &EditMeshTexturesDialog::onTexPreviewToggled);
     connect(loadBtn, &QPushButton::clicked, this,
             &EditMeshTexturesDialog::onLoadPreset);
     connect(saveBtn, &QPushButton::clicked, this,
@@ -140,117 +182,76 @@ EditMeshTexturesDialog::EditMeshTexturesDialog(w3d::W3dModel* model,
     connect(cancelBtn, &QPushButton::clicked, this,
             &EditMeshTexturesDialog::reject);
 
-    // Noise: live preview on any change.
+    // Filters: live preview on any change.
     connect(noiseGroup_, &QGroupBox::toggled, this,
-            &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
     connect(noiseNormalized_, &QCheckBox::toggled, this,
-            &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
     auto dblChanged =
         QOverload<double>::of(&QDoubleSpinBox::valueChanged);
-    connect(noiseScale_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(noiseDispX_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(noiseDispY_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(noiseDispZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+    connect(noiseScale_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(noiseDispX_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(noiseDispY_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(noiseDispZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
     connect(noiseSeed_, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
     connect(taperZ_, &QCheckBox::toggled, this,
-            &EditMeshTexturesDialog::onNoiseChanged);
-    connect(taperStartZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(taperEndZ_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
-    connect(taperAmount_, dblChanged, this, &EditMeshTexturesDialog::onNoiseChanged);
+            &EditMeshTexturesDialog::onFilterChanged);
+    connect(taperStartZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(taperEndZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(taperAmount_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
 
-    // Reflect any noise already active on the model.
-    noiseGroup_->setChecked(model_ && model_->noiseActive());
+    connect(squishGroup_, &QGroupBox::toggled, this,
+            &EditMeshTexturesDialog::onFilterChanged);
+    connect(squishXY_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(squishZ_, dblChanged, this, &EditMeshTexturesDialog::onFilterChanged);
+    connect(squishCurve_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &EditMeshTexturesDialog::onFilterChanged);
+
+    // Reflect any filters already active on the model.
+    if (model_ && model_->filtersActive())
+        setFilterGui(model_->lastNoise(), model_->lastSquish());
 
     refreshPresetList();
     recomputeSchedule();
 }
 
 QString EditMeshTexturesDialog::presetDir() {
-    QString d = QStandardPaths::writableLocation(
-                    QStandardPaths::AppConfigLocation) +
-                "/presets";
-    QDir().mkpath(d);
-    return d;
+    return editPresetDir();
 }
 
 void EditMeshTexturesDialog::refreshPresetList() {
     presetCombo_->clear();
-    QDir d(presetDir());
-    for (const auto& fi : d.entryInfoList({"*.json"}, QDir::Files, QDir::Name))
-        presetCombo_->addItem(fi.completeBaseName());
+    presetCombo_->addItems(listEditPresets());
 }
 
 void EditMeshTexturesDialog::recomputeSchedule() {
+    // Drop any live preview first so we recompute against the ORIGINAL texture
+    // names, not the previewed ones.
+    const bool wasPreviewing = texPreviewActive_;
+    if (wasPreviewing)
+        revertTexPreview();
+
     schedule_.clear();
     scheduleList_->clear();
     if (!model_ || !locator_)
         return;
 
-    // Parse the suffix list (trimmed, non-empty, order preserved).
-    QStringList suffixes;
-    for (const QString& part : suffixEdit_->text().split(',')) {
-        QString t = part.trimmed();
-        if (!t.isEmpty())
-            suffixes << t;
-    }
-    const bool replace = replaceCurrentSuffix_->isChecked();
-    if (suffixes.isEmpty() && !replace)
-        return; // nothing to do
-
-    auto listed = [&](const QString& tok) {
-        for (const QString& s : suffixes)
-            if (s.compare(tok, Qt::CaseInsensitive) == 0)
-                return true;
-        return false;
-    };
-
-    for (const auto& nameStd : model_->allTextureNames()) {
-        QString name = QString::fromStdString(nameStd);
-        QString stem = QFileInfo(name).completeBaseName(); // strips extension
-
-        // Ordered candidate stems to look for on disk.
-        std::vector<QString> candidates;
-        if (suffixes.isEmpty()) {
-            // Empty list + replace => strip the current suffix (any trailing
-            // "_token") and use the bare base.
-            int us = stem.lastIndexOf('_');
-            if (us > 0)
-                candidates.push_back(stem.left(us));
-        } else {
-            for (const QString& s : suffixes) {
-                QString rootStem = stem;
-                if (replace) {
-                    int us = stem.lastIndexOf('_');
-                    if (us > 0 && listed(stem.mid(us + 1)))
-                        rootStem = stem.left(us);
-                }
-                candidates.push_back(rootStem + "_" + s);
-            }
-        }
-
-        for (const QString& candStem : candidates) {
-            if (candStem.compare(stem, Qt::CaseInsensitive) == 0)
-                continue; // already this variant
-
-            // Prefer .dds, fall back to .tga; case-insensitive on disk.
-            std::string hit =
-                locator_->resolveExact((candStem + ".dds").toStdString());
-            if (hit.empty())
-                hit = locator_->resolveExact((candStem + ".tga").toStdString());
-            if (hit.empty())
-                continue;
-
-            QString newName =
-                QFileInfo(QString::fromStdString(hit)).fileName();
-            schedule_.push_back({name, newName});
-            scheduleList_->addItem(name + "   →   " + newName);
-            break; // first matching candidate wins
-        }
+    for (const auto& [oldName, newName] : computeTextureReplacements(
+             *model_, *locator_, suffixEdit_->text(),
+             replaceCurrentSuffix_->isChecked())) {
+        QString from = QString::fromStdString(oldName);
+        QString to = QString::fromStdString(newName);
+        schedule_.push_back({from, to});
+        scheduleList_->addItem(from + "   →   " + to);
     }
 
     if (schedule_.empty())
         scheduleList_->addItem("(no matching replacement textures found)");
+
+    // Re-apply the live preview for the freshly computed schedule.
+    if (wasPreviewing && texPreview_ && texPreview_->isChecked())
+        applyTexPreview();
 }
 
 void EditMeshTexturesDialog::onSavePreset() {
@@ -259,32 +260,33 @@ void EditMeshTexturesDialog::onSavePreset() {
                                          QLineEdit::Normal, "", &ok);
     if (!ok || name.trimmed().isEmpty())
         return;
-    QJsonObject o;
-    o["suffixes"] = suffixEdit_->text();
-    o["replaceCurrentSuffix"] = replaceCurrentSuffix_->isChecked();
-    QFile f(presetDir() + "/" + name.trimmed() + ".json");
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(o).toJson());
+    EditPreset p;
+    p.suffixes = suffixEdit_->text();
+    p.replaceCurrentSuffix = replaceCurrentSuffix_->isChecked();
+    p.noise = guiNoise();
+    p.squish = guiSquish();
+    saveEditPresetFile(name.trimmed(), p);
     refreshPresetList();
     presetCombo_->setCurrentText(name.trimmed());
 }
 
 void EditMeshTexturesDialog::onLoadPreset() {
-    QString name = presetCombo_->currentText();
-    if (name.isEmpty())
+    // Default to current GUI values so a partial/older preset doesn't wipe
+    // settings it omits.
+    EditPreset p;
+    p.suffixes = suffixEdit_->text();
+    p.replaceCurrentSuffix = replaceCurrentSuffix_->isChecked();
+    p.noise = guiNoise();
+    p.squish = guiSquish();
+    if (!loadEditPresetFile(presetCombo_->currentText(), p))
         return;
-    QFile f(presetDir() + "/" + name + ".json");
-    if (!f.open(QIODevice::ReadOnly))
-        return;
-    QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-    suffixEdit_->setText(o.value("suffixes").toString());
-    replaceCurrentSuffix_->setChecked(o.value("replaceCurrentSuffix").toBool());
+    suffixEdit_->setText(p.suffixes);
+    replaceCurrentSuffix_->setChecked(p.replaceCurrentSuffix);
+    setFilterGui(p.noise, p.squish); // triggers onFilterChanged -> live preview
     recomputeSchedule();
 }
 
-void EditMeshTexturesDialog::onNoiseChanged() {
-    if (!model_)
-        return;
+w3d::W3dModel::NoiseParams EditMeshTexturesDialog::guiNoise() const {
     w3d::W3dModel::NoiseParams np;
     np.enabled = noiseGroup_->isChecked();
     np.scale = float(noiseScale_->value());
@@ -297,20 +299,100 @@ void EditMeshTexturesDialog::onNoiseChanged() {
     np.taperStartZ = float(taperStartZ_->value());
     np.taperEndZ = float(taperEndZ_->value());
     np.taperAmount = float(taperAmount_->value());
-    model_->applyNoise(np); // enabled=false => clears
+    return np;
+}
+
+w3d::W3dModel::SquishParams EditMeshTexturesDialog::guiSquish() const {
+    w3d::W3dModel::SquishParams sp;
+    sp.enabled = squishGroup_->isChecked();
+    sp.xyAmount = float(squishXY_->value());
+    sp.zAmount = float(squishZ_->value());
+    sp.curve = w3d::W3dModel::SquishParams::Curve(squishCurve_->currentIndex());
+    return sp;
+}
+
+void EditMeshTexturesDialog::setFilterGui(w3d::W3dModel::NoiseParams n,
+                                          w3d::W3dModel::SquishParams s) {
+    noiseScale_->setValue(n.scale);
+    noiseSeed_->setValue(int(n.seed));
+    noiseDispX_->setValue(n.dispX);
+    noiseDispY_->setValue(n.dispY);
+    noiseDispZ_->setValue(n.dispZ);
+    noiseNormalized_->setChecked(n.normalized);
+    taperZ_->setChecked(n.taperZ);
+    taperStartZ_->setValue(n.taperStartZ);
+    taperEndZ_->setValue(n.taperEndZ);
+    taperAmount_->setValue(n.taperAmount);
+    noiseGroup_->setChecked(n.enabled);
+
+    squishXY_->setValue(s.xyAmount);
+    squishZ_->setValue(s.zAmount);
+    squishCurve_->setCurrentIndex(int(s.curve));
+    squishGroup_->setChecked(s.enabled);
+}
+
+void EditMeshTexturesDialog::onFilterChanged() {
+    if (!model_)
+        return;
+    model_->applyFilters(guiNoise(), guiSquish()); // both disabled => clears
     emit previewChanged();
 }
 
+void EditMeshTexturesDialog::applyTexPreview() {
+    if (!model_)
+        return;
+    appliedPreview_.clear();
+    appliedCount_ = 0;
+    for (const auto& r : schedule_) {
+        int n = model_->renameTexture(r.oldName.toStdString(),
+                                      r.newName.toStdString());
+        if (n > 0) { appliedPreview_.push_back(r); appliedCount_ += n; }
+    }
+    texPreviewActive_ = !appliedPreview_.empty();
+    emit previewChanged();
+}
+
+void EditMeshTexturesDialog::revertTexPreview() {
+    if (!model_ || appliedPreview_.empty()) {
+        texPreviewActive_ = false;
+        return;
+    }
+    // Undo in reverse order: rename each new name back to its original.
+    for (auto it = appliedPreview_.rbegin(); it != appliedPreview_.rend(); ++it)
+        model_->renameTexture(it->newName.toStdString(),
+                              it->oldName.toStdString());
+    appliedPreview_.clear();
+    texPreviewActive_ = false;
+    appliedCount_ = 0;
+    emit previewChanged();
+}
+
+void EditMeshTexturesDialog::onTexPreviewToggled(bool on) {
+    if (!model_)
+        return;
+    revertTexPreview(); // clear any existing preview first
+    if (on)
+        applyTexPreview();
+}
+
 void EditMeshTexturesDialog::reject() {
-    // Cancel: drop the live noise preview so the model is left untouched.
-    if (model_ && model_->noiseActive()) {
-        model_->clearNoise();
+    // Cancel: drop the live texture + filter previews so the model is untouched.
+    if (model_ && texPreviewActive_)
+        revertTexPreview(); // emits previewChanged
+    if (model_ && model_->filtersActive()) {
+        model_->clearFilters();
         emit previewChanged();
     }
     QDialog::reject();
 }
 
 void EditMeshTexturesDialog::onApply() {
+    // If a live preview is active the renames are already committed in the
+    // model; appliedCount_ already holds the chunk count.
+    if (texPreviewActive_) {
+        accept();
+        return;
+    }
     appliedCount_ = 0;
     for (const auto& r : schedule_)
         appliedCount_ += model_->renameTexture(r.oldName.toStdString(),
