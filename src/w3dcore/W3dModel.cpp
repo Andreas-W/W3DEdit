@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace w3d {
@@ -133,6 +134,7 @@ bool W3dModel::saveAs(const std::string& path, std::string* error) {
 void W3dModel::rebuild() {
     hierarchy_ = {};
     meshes_.clear();
+    boxes_.clear();
     subObjects_.clear();
     hlodHierName_.clear();
     hasHLod_ = false;
@@ -190,6 +192,8 @@ void W3dModel::parseMeshes() {
                 m.containerName = fixedName(hs->ContainerName, W3D_NAME_LEN);
                 m.numTris = hs->NumTris;
                 m.numVerts = hs->NumVertices;
+                m.attributes = hs->Attributes;
+                m.sortLevel = hs->SortLevel;
             }
         }
         if (const W3dChunk* v = top.findChild(W3D_CHUNK_VERTICES))
@@ -270,6 +274,17 @@ void W3dModel::parseMeshes() {
         }
 
         meshes_.push_back(std::move(m));
+    }
+
+    // Collision boxes (top-level BOX chunks, same level as meshes).
+    for (const auto& top : chunks_) {
+        if (top.id != W3D_CHUNK_BOX || top.data.size() < sizeof(W3dBoxStruct))
+            continue;
+        const auto* bs = reinterpret_cast<const W3dBoxStruct*>(top.data.data());
+        CollisionBox b;
+        b.name = fixedName(bs->Name, 2 * W3D_NAME_LEN);
+        b.attributes = bs->Attributes;
+        boxes_.push_back(std::move(b));
     }
 }
 
@@ -710,6 +725,141 @@ int W3dModel::renameBone(size_t pivotIndex, const std::string& newName,
         return 0;
     }
     rebuild();
+    return 1;
+}
+
+// ---- Geometry export settings ----------------------------------------------
+
+namespace {
+
+// Nth top-level chunk with the given id (meshes_ / boxes_ are collected in
+// file order from the top level, so their indices line up with this).
+W3dChunk* nthTopLevel(std::vector<W3dChunk>& chunks, uint32 id, size_t n) {
+    for (auto& c : chunks)
+        if (c.id == id && n-- == 0)
+            return &c;
+    return nullptr;
+}
+
+uint32 readU32(const std::vector<uint8>& d, size_t off) {
+    uint32 v = 0;
+    std::memcpy(&v, d.data() + off, sizeof v);
+    return v;
+}
+
+void writeU32(std::vector<uint8>& d, size_t off, uint32 v) {
+    std::memcpy(d.data() + off, &v, sizeof v);
+}
+
+bool isMovableGeoType(uint32 geo) {
+    return geo == W3D_MESH_FLAG_GEOMETRY_TYPE_NORMAL ||
+           geo == W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ALIGNED ||
+           geo == W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ORIENTED;
+}
+
+} // namespace
+
+bool W3dModel::meshGeometryTypeEditable(uint32 attributes) {
+    return isMovableGeoType(attributes & W3D_MESH_FLAG_GEOMETRY_TYPE_MASK);
+}
+
+int W3dModel::setMeshAttributes(size_t meshIndex, uint32 attributes,
+                                std::string* error) {
+    if (error) error->clear();
+    if (meshIndex >= meshes_.size()) {
+        if (error) *error = "mesh index out of range";
+        return 0;
+    }
+    W3dChunk* mesh = nthTopLevel(chunks_, W3D_CHUNK_MESH, meshIndex);
+    W3dChunk* hdr = mesh ? mesh->findChild(W3D_CHUNK_MESH_HEADER3) : nullptr;
+    if (!hdr || hdr->data.size() < sizeof(W3dMeshHeader3Struct)) {
+        if (error) *error = "MESH_HEADER3 not found or truncated";
+        return 0;
+    }
+    constexpr size_t kAttrOff = offsetof(W3dMeshHeader3Struct, Attributes);
+    const uint32 cur = readU32(hdr->data, kAttrOff);
+
+    const uint32 curGeo = cur & W3D_MESH_FLAG_GEOMETRY_TYPE_MASK;
+    const uint32 newGeo = attributes & W3D_MESH_FLAG_GEOMETRY_TYPE_MASK;
+    if (newGeo != curGeo &&
+        !(isMovableGeoType(curGeo) && isMovableGeoType(newGeo))) {
+        if (error)
+            *error = "geometry type can only be switched between Normal, "
+                     "Camera Aligned and Camera Oriented (skin and box "
+                     "types describe the mesh data itself)";
+        return 0;
+    }
+    constexpr uint32 kWritable =
+        kEditableMeshFlags | W3D_MESH_FLAG_GEOMETRY_TYPE_MASK;
+    if ((attributes & ~kWritable) != (cur & ~kWritable)) {
+        if (error)
+            *error = "only hide / two-sided / shadow / shatterable / "
+                     "N-patchable / collision bits and the geometry type may "
+                     "be changed";
+        return 0;
+    }
+    if (attributes == cur)
+        return 0;
+    writeU32(hdr->data, kAttrOff, attributes);
+    meshes_[meshIndex].attributes = attributes;
+    return 1;
+}
+
+int W3dModel::setMeshSortLevel(size_t meshIndex, sint32 sortLevel,
+                               std::string* error) {
+    if (error) error->clear();
+    if (meshIndex >= meshes_.size()) {
+        if (error) *error = "mesh index out of range";
+        return 0;
+    }
+    if (sortLevel < 0 || sortLevel > W3D_MAX_SORT_LEVEL) {
+        if (error)
+            *error = "sort level must be 0.." +
+                     std::to_string(W3D_MAX_SORT_LEVEL);
+        return 0;
+    }
+    W3dChunk* mesh = nthTopLevel(chunks_, W3D_CHUNK_MESH, meshIndex);
+    W3dChunk* hdr = mesh ? mesh->findChild(W3D_CHUNK_MESH_HEADER3) : nullptr;
+    if (!hdr || hdr->data.size() < sizeof(W3dMeshHeader3Struct)) {
+        if (error) *error = "MESH_HEADER3 not found or truncated";
+        return 0;
+    }
+    constexpr size_t kOff = offsetof(W3dMeshHeader3Struct, SortLevel);
+    if (sint32(readU32(hdr->data, kOff)) == sortLevel)
+        return 0;
+    writeU32(hdr->data, kOff, uint32(sortLevel));
+    meshes_[meshIndex].sortLevel = sortLevel;
+    return 1;
+}
+
+int W3dModel::setBoxAttributes(size_t boxIndex, uint32 attributes,
+                               std::string* error) {
+    if (error) error->clear();
+    if (boxIndex >= boxes_.size()) {
+        if (error) *error = "box index out of range";
+        return 0;
+    }
+    const uint32 kind =
+        attributes & (W3D_BOX_ATTRIBUTE_ORIENTED | W3D_BOX_ATTRIBUTE_ALIGNED);
+    if (kind != W3D_BOX_ATTRIBUTE_ORIENTED && kind != W3D_BOX_ATTRIBUTE_ALIGNED) {
+        if (error) *error = "a box must be either oriented (OBBox) or aligned (AABox)";
+        return 0;
+    }
+    W3dChunk* box = nthTopLevel(chunks_, W3D_CHUNK_BOX, boxIndex);
+    if (!box || box->data.size() < sizeof(W3dBoxStruct)) {
+        if (error) *error = "BOX chunk not found or truncated";
+        return 0;
+    }
+    constexpr size_t kOff = offsetof(W3dBoxStruct, Attributes);
+    const uint32 cur = readU32(box->data, kOff);
+    if ((attributes & ~kEditableBoxFlags) != (cur & ~kEditableBoxFlags)) {
+        if (error) *error = "only the box type and collision bits may be changed";
+        return 0;
+    }
+    if (attributes == cur)
+        return 0;
+    writeU32(box->data, kOff, attributes);
+    boxes_[boxIndex].attributes = attributes;
     return 1;
 }
 

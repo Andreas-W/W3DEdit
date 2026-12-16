@@ -62,6 +62,31 @@ rename textures, objects and bones, and saves under a new name.
   not recomputed. *Taper Z* (Start Z / End Z / Amount) scales the noise by a
   factor that is **Amount below Start Z** and **1.0 above End Z**, lerping
   between them — in world units, or 0..1 of the bounding box when Normalize is on.
+- **Tools → Geometry Settings** (also right-click a mesh → *Geometry
+  settings…*): edit the 3ds Max *W3D Export Settings* that are stored in the
+  file, one row per mesh / collision box. Select several rows to change them
+  together; clicking a flag's column header toggles it on the selected rows (all
+  rows if none selected). Changes are written into fixed-size header fields, so
+  nothing else in the file moves. What is stored vs. export-only (checked
+  against the `max2w3d` exporter source, `meshsave.cpp` / `colboxsave.cpp`):
+
+  | Max setting | In the file? | Where |
+  |---|---|---|
+  | Hide, 2-Sided, Cast Shadow, Shatterable, NPatchable | yes, editable | `MESH_HEADER3.Attributes` bits |
+  | Collision: Physical, Projectile, Vis, Camera, Vehicle | yes, editable | mesh `Attributes`, or `BOX` `Attributes` |
+  | Geometry type Normal / Camera Aligned / Camera Oriented | yes, editable | mesh `Attributes` geometry-type field |
+  | Geometry type AABox / OBBox | yes, editable | `BOX` (0x740) `Attributes` |
+  | Static Sort Level (material) | yes, editable | `MESH_HEADER3.SortLevel` (0–32) |
+  | Skin, Prelit | yes, read-only | follow from the mesh data (influences / prelit chunks) |
+  | Export Transform / Export Geometry | no | decide whether a pivot / mesh exists |
+  | Vertex Alpha | no | baked into the vertex-colour alpha |
+  | Z Normals | no | baked into the vertex normals |
+  | Null, Dazzle, Aggregate types | no | separate chunk kinds |
+
+  Like the exporter, collision bits are not offered for skin / camera-aligned
+  / camera-oriented meshes (switching a mesh to a camera type clears them).
+  The engine ignores *Shatterable*. The subobject tree's detail column shows
+  hidden / 2-sided / shadow / camera / collision tags.
 - **Save As** to a new `.W3D`. The embedded **internal model name** (which
   Generals uses to identify the model — `HIERARCHY_HEADER.Name`, `HLOD_HEADER`
   Name/HierarchyName, every `MESH_HEADER3.ContainerName`, `HLOD_SUB_OBJECT` name
@@ -118,6 +143,11 @@ ctest --test-dir build -C Release --output-on-failure
   --renamebone`: rename a bone, save, reload; the name stuck, the pivot count,
   parent indices and translations are untouched, and bad names are refused.
   Covers `*_SKL` skeleton files, which carry no textures for `edit_test`.
+- `geometry_settings[_skin|_teslacoil]` — `w3dtool <file> --geoflags`: flip
+  shadow / two-sided / hidden and the sort level on every mesh (and type +
+  collision on every box), save, reload; the values stuck, only header bytes
+  changed, restoring them is byte-identical, and protected bits (prelit, skin
+  type) / out-of-range sort levels are refused.
 
 ## Notes
 

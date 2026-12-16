@@ -4,6 +4,7 @@
 //   w3dtool in.w3d out.w3d NEWNAME    # rename internal model name, then save
 //   w3dtool in.w3d out.w3d - OLD NEW  # rename a texture (NEWNAME='-' skips)
 //   w3dtool in.w3d --renamebone       # self-test: bone rename round-trip
+//   w3dtool in.w3d --geoflags         # self-test: geometry settings round-trip
 #include "TextureLocator.h"
 #include "W3dModel.h"
 #include <algorithm>
@@ -177,12 +178,108 @@ int main(int argc, char** argv) {
         return (nameOk && structOk && rejects) ? 0 : 1;
     }
 
+    // w3dtool in.w3d --geoflags -> self-test: flip editable geometry settings
+    // on every mesh/box, save, reload and verify (a) they stuck, (b) only the
+    // Attributes/SortLevel bytes differ, (c) restoring them is byte-identical,
+    // (d) protected bits / bad values are rejected.
+    if (argc >= 3 && std::string(argv[2]) == "--geoflags") {
+        std::vector<w3d::W3dChunk> orig;
+        w3d::readW3DFile(argv[1], orig, nullptr);
+        std::vector<w3d::uint8> origBytes;
+        w3d::serializeChunks(orig, origBytes);
+
+        const auto meshesBefore = m.meshes();
+        const auto boxesBefore = m.boxes();
+        const w3d::uint32 kToggle = w3d::W3D_MESH_FLAG_CAST_SHADOW |
+                                    w3d::W3D_MESH_FLAG_TWO_SIDED |
+                                    w3d::W3D_MESH_FLAG_HIDDEN;
+        int changed = 0;
+        std::string e;
+        for (size_t i = 0; i < meshesBefore.size(); ++i) {
+            changed += m.setMeshAttributes(i, meshesBefore[i].attributes ^ kToggle, &e);
+            if (!e.empty()) { std::cerr << "mesh " << i << ": " << e << "\n"; return 1; }
+            changed += m.setMeshSortLevel(i, meshesBefore[i].sortLevel == 7 ? 8 : 7, &e);
+        }
+        for (size_t i = 0; i < boxesBefore.size(); ++i)
+            changed += m.setBoxAttributes(
+                i, boxesBefore[i].attributes ^ (w3d::W3D_BOX_ATTRIBUTE_ORIENTED |
+                                               w3d::W3D_BOX_ATTRIBUTE_ALIGNED |
+                                               w3d::W3D_MESH_FLAG_COLLISION_TYPE_CAMERA), &e);
+
+        // Rejections: protected bits, skin type change, out-of-range sort.
+        bool rejects = true;
+        if (!meshesBefore.empty()) {
+            w3d::uint32 a = m.meshes()[0].attributes;
+            rejects = rejects && m.setMeshAttributes(0, a ^ w3d::W3D_MESH_FLAG_PRELIT_VERTEX, &e) == 0 && !e.empty();
+            rejects = rejects && m.setMeshSortLevel(0, 33, &e) == 0 && !e.empty();
+            rejects = rejects && m.setMeshSortLevel(0, -1, &e) == 0;
+            for (size_t i = 0; i < m.meshes().size(); ++i) {
+                w3d::uint32 ai = m.meshes()[i].attributes;
+                if (w3d::W3dModel::meshGeometryTypeEditable(ai)) continue;
+                w3d::uint32 bad = (ai & ~w3d::W3D_MESH_FLAG_GEOMETRY_TYPE_MASK) |
+                                  w3d::W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ALIGNED;
+                rejects = rejects && m.setMeshAttributes(i, bad, &e) == 0 && !e.empty();
+                break;
+            }
+        }
+        if (!boxesBefore.empty())
+            rejects = rejects && m.setBoxAttributes(0, m.boxes()[0].attributes |
+                                    w3d::W3D_BOX_ATTRIBUTE_ORIENTED |
+                                    w3d::W3D_BOX_ATTRIBUTE_ALIGNED, &e) == 0;
+
+        m.saveAs("__geo_tmp.w3d", nullptr);
+        w3d::W3dModel r;
+        if (!r.load("__geo_tmp.w3d", &err)) { std::cerr << "reload: " << err << "\n"; return 1; }
+        std::vector<w3d::uint8> editedBytes;
+        { std::vector<w3d::W3dChunk> c; w3d::readW3DFile("__geo_tmp.w3d", c, nullptr);
+          w3d::serializeChunks(c, editedBytes); }
+        std::remove("__geo_tmp.w3d");
+
+        bool stuck = r.meshes().size() == meshesBefore.size() &&
+                     r.boxes().size() == boxesBefore.size();
+        for (size_t i = 0; stuck && i < meshesBefore.size(); ++i)
+            stuck = r.meshes()[i].attributes == (meshesBefore[i].attributes ^ kToggle) &&
+                    r.meshes()[i].sortLevel == (meshesBefore[i].sortLevel == 7 ? 8 : 7) &&
+                    r.meshes()[i].numVerts == meshesBefore[i].numVerts;
+        for (size_t i = 0; stuck && i < boxesBefore.size(); ++i)
+            stuck = r.boxes()[i].attributes != boxesBefore[i].attributes;
+
+        // Only header bytes may differ: count differing bytes and require the
+        // file size be unchanged.
+        size_t diff = 0;
+        bool sameSize = editedBytes.size() == origBytes.size();
+        for (size_t i = 0; sameSize && i < origBytes.size(); ++i)
+            diff += editedBytes[i] != origBytes[i];
+        bool sizeOk = sameSize && diff <= 8 * (meshesBefore.size() + boxesBefore.size());
+
+        // Restore every setting -> must reproduce the original bytes exactly.
+        for (size_t i = 0; i < meshesBefore.size(); ++i) {
+            r.setMeshAttributes(i, meshesBefore[i].attributes, &e);
+            r.setMeshSortLevel(i, meshesBefore[i].sortLevel, &e);
+        }
+        for (size_t i = 0; i < boxesBefore.size(); ++i)
+            r.setBoxAttributes(i, boxesBefore[i].attributes, &e);
+        r.saveAs("__geo_tmp2.w3d", nullptr);
+        std::vector<w3d::uint8> restoredBytes;
+        { std::vector<w3d::W3dChunk> c; w3d::readW3DFile("__geo_tmp2.w3d", c, nullptr);
+          w3d::serializeChunks(c, restoredBytes); }
+        std::remove("__geo_tmp2.w3d");
+        bool restored = restoredBytes == origBytes;
+
+        std::cout << "meshes=" << meshesBefore.size() << " boxes=" << boxesBefore.size()
+                  << " changed=" << changed << " stuck=" << stuck
+                  << " onlyHeaderBytes=" << sizeOk << " (" << diff << " bytes)"
+                  << " restoredExact=" << restored << " rejects=" << rejects << "\n";
+        return (changed > 0 && stuck && sizeOk && restored && rejects) ? 0 : 1;
+    }
+
     // w3dtool in.w3d --info  -> dump per-mesh texture/pass usage + material list
     if (argc >= 3 && std::string(argv[2]) == "--info") {
         std::cout << "\n-- meshes (texture -> pass/stage usage) --\n";
         for (const auto& mesh : m.meshes()) {
             std::cout << "  " << mesh.name << " (" << mesh.passes.size()
-                      << " pass)\n";
+                      << " pass) attr=0x" << std::hex << mesh.attributes
+                      << std::dec << " sort=" << mesh.sortLevel << "\n";
             for (const auto& t : mesh.textures) {
                 std::cout << "    tex " << t.name << " used in:";
                 for (const auto& u : t.usages)
@@ -191,6 +288,9 @@ int main(int argc, char** argv) {
                 std::cout << "\n";
             }
         }
+        for (const auto& b : m.boxes())
+            std::cout << "  box " << b.name << " attr=0x" << std::hex
+                      << b.attributes << std::dec << "\n";
         std::cout << "\n-- material list --\n";
         for (const auto& e : m.materialList()) {
             std::cout << "  " << e.name << "\n    textures:";

@@ -21,6 +21,8 @@ signals:
     void meshRenamed(int meshIndex, const QString& newName);
     // In-place rename of a bone (index into model->hierarchy().pivots).
     void boneRenamed(int pivotIndex, const QString& newName);
+    // Context menu "Geometry settings…" on a mesh row.
+    void geometrySettingsRequested(int meshIndex);
 
 private slots:
     void onCurrentChanged(QTreeWidgetItem* cur, QTreeWidgetItem* prev);

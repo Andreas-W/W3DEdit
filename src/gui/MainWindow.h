@@ -33,6 +33,7 @@ private slots:
     void onOptions();
     void onEditMeshTextures();
     void onBatchExport();
+    void onGeometrySettings(int focusMesh = -1);
     void onTextureRenamed(const QString& oldName, const QString& newName);
     void onMeshRenamed(int meshIndex, const QString& newName);
     void onBoneRenamed(int pivotIndex, const QString& newName);

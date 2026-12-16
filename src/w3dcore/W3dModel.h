@@ -61,7 +61,16 @@ struct Mesh {
     std::vector<std::string>     materialNames;   // VERTEX_MATERIAL_NAME (0x2C)
     std::vector<TextureRef>      textures;         // TEXTURE_NAME (0x32)
     std::vector<MeshPass>        passes;           // MATERIAL_PASS (0x38)
+    uint32                       attributes = 0;   // MESH_HEADER3.Attributes
+    sint32                       sortLevel = 0;    // MESH_HEADER3.SortLevel
     const W3dChunk*              chunk = nullptr;  // owning MESH chunk
+};
+
+// Collision box primitive (BOX 0x740) — what the Max exporter writes for a
+// node whose geometry type is "AABox" or "OBBox".
+struct CollisionBox {
+    std::string name;       // "Container.Box"
+    uint32      attributes = 0;
 };
 
 // Aggregated entry for the model-wide Material List view.
@@ -136,6 +145,53 @@ public:
     int renameBone(size_t pivotIndex, const std::string& newName,
                    std::string* error = nullptr);
 
+    // --- Geometry export settings ------------------------------------------
+    // The 3ds Max "W3D Export Settings" panel options that survive export as
+    // bits in MESH_HEADER3.Attributes (and, for collision boxes, in the BOX
+    // chunk's Attributes). Settings that are only consumed by the exporter
+    // (Export Transform/Geometry, Vertex Alpha, Z Normals, Null/Dazzle/
+    // Aggregate types) have no field to edit — see README.
+    //
+    // Bits of MESH_HEADER3.Attributes setMeshAttributes() may change. The
+    // geometry type (mask 0x00FF0000) is editable only among Normal / Camera
+    // Aligned / Camera Oriented; skin and prelit bits describe the mesh's data
+    // layout and are never touched.
+    static constexpr uint32 kEditableMeshFlags =
+        W3D_MESH_FLAG_COLLISION_TYPE_PHYSICAL |
+        W3D_MESH_FLAG_COLLISION_TYPE_PROJECTILE |
+        W3D_MESH_FLAG_COLLISION_TYPE_VIS |
+        W3D_MESH_FLAG_COLLISION_TYPE_CAMERA |
+        W3D_MESH_FLAG_COLLISION_TYPE_VEHICLE | W3D_MESH_FLAG_HIDDEN |
+        W3D_MESH_FLAG_TWO_SIDED | W3D_MESH_FLAG_CAST_SHADOW |
+        W3D_MESH_FLAG_SHATTERABLE | W3D_MESH_FLAG_NPATCHABLE;
+    static constexpr uint32 kEditableBoxFlags =
+        W3D_BOX_ATTRIBUTE_ORIENTED | W3D_BOX_ATTRIBUTE_ALIGNED |
+        W3D_MESH_FLAG_COLLISION_TYPE_PHYSICAL |
+        W3D_MESH_FLAG_COLLISION_TYPE_PROJECTILE |
+        W3D_MESH_FLAG_COLLISION_TYPE_VIS |
+        W3D_MESH_FLAG_COLLISION_TYPE_CAMERA |
+        W3D_MESH_FLAG_COLLISION_TYPE_VEHICLE;
+
+    // True if the mesh's geometry type may be switched between Normal /
+    // Camera Aligned / Camera Oriented (false for skins and obsolete types).
+    static bool meshGeometryTypeEditable(uint32 attributes);
+
+    // Write a new MESH_HEADER3.Attributes. Only kEditableMeshFlags and an
+    // allowed geometry-type change are applied; anything else is rejected with
+    // *error. Returns 1 if the stored value changed, else 0. Fixed-size field:
+    // no chunk sizes change and typed-view pointers stay valid.
+    int setMeshAttributes(size_t meshIndex, uint32 attributes,
+                          std::string* error = nullptr);
+    // MESH_HEADER3.SortLevel (Max: material "Static Sort Level"), 0..32.
+    int setMeshSortLevel(size_t meshIndex, sint32 sortLevel,
+                         std::string* error = nullptr);
+
+    const std::vector<CollisionBox>& boxes() const { return boxes_; }
+    // Write a new BOX Attributes (box type + collision bits). Exactly one of
+    // ORIENTED / ALIGNED must be set.
+    int setBoxAttributes(size_t boxIndex, uint32 attributes,
+                         std::string* error = nullptr);
+
     // Bind-pose model matrix for a mesh, resolved through HLOD->bone->pivot.
     std::array<float, 16> meshWorldMatrix(const Mesh& mesh) const;
     // Bone/pivot index a mesh is attached to, or -1 if none.
@@ -193,6 +249,7 @@ private:
     std::vector<W3dChunk>   chunks_;
     Hierarchy               hierarchy_;
     std::vector<Mesh>       meshes_;
+    std::vector<CollisionBox> boxes_;
     std::vector<HLodSubObject> subObjects_;
     std::string             hlodHierName_;
     bool                    hasHLod_ = false;

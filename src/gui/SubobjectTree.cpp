@@ -34,6 +34,12 @@ SubobjectTree::SubobjectTree(QWidget* parent) : QTreeWidget(parent) {
                 bool bone = item->data(0, kKindRole).toInt() == kKindBone;
                 menu.addAction(bone ? "Rename bone…" : "Rename object…", this,
                                &SubobjectTree::renameCurrentItem);
+                if (!bone) {
+                    int mesh = item->data(0, kIndexRole).toInt();
+                    menu.addAction("Geometry settings…", this, [this, mesh] {
+                        emit geometrySettingsRequested(mesh);
+                    });
+                }
                 setCurrentItem(item);
                 menu.exec(viewport()->mapToGlobal(pos));
             });
@@ -95,9 +101,21 @@ void SubobjectTree::populate(const w3d::W3dModel* model) {
         auto* meshItem = new QTreeWidgetItem(this);
         QString name = QString::fromStdString(m.name);
         meshItem->setText(0, name);
-        meshItem->setText(1, QString("%1 tris, %2 verts")
-                                 .arg(m.numTris)
-                                 .arg(m.numVerts));
+        // Detail: size plus the notable stored export settings.
+        QStringList tags;
+        if (m.attributes & w3d::W3D_MESH_FLAG_HIDDEN) tags << "hidden";
+        if (m.attributes & w3d::W3D_MESH_FLAG_TWO_SIDED) tags << "2-sided";
+        if (m.attributes & w3d::W3D_MESH_FLAG_CAST_SHADOW) tags << "shadow";
+        switch (m.attributes & w3d::W3D_MESH_FLAG_GEOMETRY_TYPE_MASK) {
+        case w3d::W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ALIGNED: tags << "cam-aligned"; break;
+        case w3d::W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ORIENTED: tags << "cam-oriented"; break;
+        default: break;
+        }
+        if (m.attributes & w3d::W3D_MESH_FLAG_COLLISION_TYPE_MASK) tags << "collision";
+        QString detail = QString("%1 tris, %2 verts").arg(m.numTris).arg(m.numVerts);
+        if (!tags.isEmpty())
+            detail += " · " + tags.join(", ");
+        meshItem->setText(1, detail);
         meshItem->setData(0, Qt::UserRole, i); // mesh index (selection)
         meshItem->setData(0, kKindRole, kKindMesh);
         meshItem->setData(0, kIndexRole, i);

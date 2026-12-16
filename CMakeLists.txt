@@ -43,6 +43,15 @@ add_test(NAME bone_rename_skeleton
 add_test(NAME bone_rename_hierarchy
          COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D" --renamebone)
 
+# Geometry export settings (shadow, two-sided, collision, ...): edits must
+# stick, touch only header bytes, and revert byte-exact.
+add_test(NAME geometry_settings
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AVLeopard.W3D" --geoflags)
+add_test(NAME geometry_settings_skin
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/AIRNGR_SKN.w3d" --geoflags)
+add_test(NAME geometry_settings_teslacoil
+         COMMAND w3dtool "${CMAKE_SOURCE_DIR}/Data/NBTeslaCoil_a.W3D" --geoflags)
+
 # --- GUI application (Qt6) ----------------------------------------------------
 option(W3DEDIT_BUILD_GUI "Build the Qt GUI application" ON)
 if(W3DEDIT_BUILD_GUI)
@@ -59,6 +68,7 @@ if(W3DEDIT_BUILD_GUI)
             src/gui/EditMeshTexturesDialog.cpp
             src/gui/EditPreset.cpp
             src/gui/BatchExportDialog.cpp
+            src/gui/GeometrySettingsDialog.cpp
             src/gui/OptionsDialog.cpp
             src/gui/TextureDecoder.cpp
         )

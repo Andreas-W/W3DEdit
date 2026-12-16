@@ -81,6 +81,41 @@ enum ChunkId : uint32 {
 
 constexpr uint32 W3D_NAME_LEN = 16;
 
+// ---- MESH_HEADER3.Attributes bits (w3d_file.h) -------------------------------
+// Written by the 3ds Max exporter from the node's "W3D Export Settings".
+constexpr uint32 W3D_MESH_FLAG_COLLISION_TYPE_MASK       = 0x00000FF0;
+constexpr uint32 W3D_MESH_FLAG_COLLISION_TYPE_PHYSICAL   = 0x00000010;
+constexpr uint32 W3D_MESH_FLAG_COLLISION_TYPE_PROJECTILE = 0x00000020;
+constexpr uint32 W3D_MESH_FLAG_COLLISION_TYPE_VIS        = 0x00000040;
+constexpr uint32 W3D_MESH_FLAG_COLLISION_TYPE_CAMERA     = 0x00000080;
+constexpr uint32 W3D_MESH_FLAG_COLLISION_TYPE_VEHICLE    = 0x00000100;
+constexpr uint32 W3D_MESH_FLAG_HIDDEN                    = 0x00001000;
+constexpr uint32 W3D_MESH_FLAG_TWO_SIDED                 = 0x00002000;
+constexpr uint32 W3D_MESH_FLAG_CAST_SHADOW               = 0x00008000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_MASK        = 0x00FF0000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_NORMAL      = 0x00000000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ALIGNED  = 0x00010000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_SKIN        = 0x00020000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_OBSOLETE_SHADOW = 0x00030000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_AABOX       = 0x00040000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_OBBOX       = 0x00050000;
+constexpr uint32 W3D_MESH_FLAG_GEOMETRY_TYPE_CAMERA_ORIENTED = 0x00060000;
+constexpr uint32 W3D_MESH_FLAG_PRELIT_MASK               = 0x0F000000;
+constexpr uint32 W3D_MESH_FLAG_PRELIT_UNLIT              = 0x01000000;
+constexpr uint32 W3D_MESH_FLAG_PRELIT_VERTEX             = 0x02000000;
+constexpr uint32 W3D_MESH_FLAG_PRELIT_LIGHTMAP_MULTI_PASS    = 0x04000000;
+constexpr uint32 W3D_MESH_FLAG_PRELIT_LIGHTMAP_MULTI_TEXTURE = 0x08000000;
+constexpr uint32 W3D_MESH_FLAG_SHATTERABLE               = 0x10000000;
+constexpr uint32 W3D_MESH_FLAG_NPATCHABLE                = 0x20000000;
+
+constexpr sint32 W3D_MAX_SORT_LEVEL = 32; // MAX_SORT_LEVEL
+
+// ---- BOX (0x740) Attributes bits ---------------------------------------------
+constexpr uint32 W3D_BOX_ATTRIBUTE_ORIENTED              = 0x00000001;
+constexpr uint32 W3D_BOX_ATTRIBUTE_ALIGNED               = 0x00000002;
+constexpr uint32 W3D_BOX_ATTRIBUTE_COLLISION_TYPE_MASK   = 0x00000FF0;
+// The box collision bits share the mesh collision bit values.
+
 #pragma pack(push, 1)
 
 struct W3dVectorStruct {
@@ -173,6 +208,16 @@ struct W3dHLodArrayHeaderStruct {
 struct W3dHLodSubObjectStruct {
     uint32 BoneIndex;
     char   Name[2 * W3D_NAME_LEN]; // "containername.meshname"
+};
+
+// --- Collision box (0x740) ---
+struct W3dBoxStruct {
+    uint32          Version;
+    uint32          Attributes;
+    char            Name[2 * W3D_NAME_LEN]; // "containername.boxname"
+    W3dRGBStruct    Color;
+    W3dVectorStruct Center;
+    W3dVectorStruct Extent;
 };
 
 #pragma pack(pop)

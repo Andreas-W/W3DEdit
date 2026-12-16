@@ -2,6 +2,7 @@
 
 #include "BatchExportDialog.h"
 #include "EditMeshTexturesDialog.h"
+#include "GeometrySettingsDialog.h"
 #include "MaterialListWidget.h"
 #include "MaterialPanel.h"
 #include "OptionsDialog.h"
@@ -55,6 +56,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* toolsMenu = menuBar()->addMenu("&Tools");
     toolsMenu->addAction("Edit Mesh/Textures…", this,
                          &MainWindow::onEditMeshTextures);
+    toolsMenu->addAction("Geometry Settings…", this,
+                         [this] { onGeometrySettings(-1); });
     toolsMenu->addAction("Batch Export…", this, &MainWindow::onBatchExport);
 
     connect(tree_, &SubobjectTree::meshSelected, materials_,
@@ -69,6 +72,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             &MainWindow::onMeshRenamed);
     connect(tree_, &SubobjectTree::boneRenamed, this,
             &MainWindow::onBoneRenamed);
+    connect(tree_, &SubobjectTree::geometrySettingsRequested, this,
+            &MainWindow::onGeometrySettings);
 
     // Restore most-recently-used folders.
     QSettings s("W3DEdit", "W3DEdit");
@@ -294,6 +299,25 @@ void MainWindow::onBatchExport() {
     }
     BatchExportDialog dlg(model_.get(), &locator_, this);
     dlg.exec();
+}
+
+void MainWindow::onGeometrySettings(int focusMesh) {
+    if (!model_) {
+        QMessageBox::information(this, "Geometry Settings", "No model loaded.");
+        return;
+    }
+    if (model_->meshes().empty() && model_->boxes().empty()) {
+        QMessageBox::information(this, "Geometry Settings",
+                                 "This file has no meshes or collision boxes.");
+        return;
+    }
+    GeometrySettingsDialog dlg(model_.get(), focusMesh, this);
+    if (dlg.exec() != QDialog::Accepted || dlg.appliedCount() == 0)
+        return;
+    tree_->populate(model_.get()); // detail column shows the flags
+    setDirty(true);
+    statusBar()->showMessage(QString("Geometry settings: %1 field(s) changed")
+                                 .arg(dlg.appliedCount()));
 }
 
 void MainWindow::onTextureRenamed(const QString& oldName,
